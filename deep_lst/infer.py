@@ -5,7 +5,7 @@ time axis, fills it with predictions in one process, and rechunks at the end.
 
 Usage
 -----
-uv run scripts/inference/run_inference.py \\
+uv run deep_lst/infer.py \\
     experiment=mlp_rollout_L_KG_mse_h3_v1 version=version_0 eval=gobabeb \\
     inference_horizon=200
 """
@@ -23,7 +23,7 @@ from deep_lst.utils.config import get_keys_from_config, get_packing_keys, load_m
 from deep_lst.utils.inference import load_run_config
 
 
-@hydra.main(config_path="../../conf", config_name="infer", version_base="1.3")
+@hydra.main(config_path="../conf", config_name="infer", version_base="1.3")
 def run_inference(cfg: DictConfig) -> None:
     paths = ExperimentPaths.from_config(cfg.get("paths"))
     config = load_run_config(cfg, paths)

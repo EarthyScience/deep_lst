@@ -31,7 +31,7 @@ PREAMBLE="cd ${WORKDIR} && source ${WORKDIR}/.venv/bin/activate && \
 
 submit () {  # submit <experiment> <eval> [dependency-job]
     local exp=$1 eval_name=$2 after=${3:-}
-    local cmd="srun python3 ${WORKDIR}/scripts/inference/run_inference.py eval=${eval_name} experiment=${exp} version=version_0 best=true"
+    local cmd="srun python3 ${WORKDIR}/deep_lst/infer.py eval=${eval_name} experiment=${exp} version=version_0 best=true"
     local dependency=""
     [ -n "${after}" ] && dependency="--dependency=afterany:${after}"
     if $DRY_RUN; then
@@ -57,7 +57,7 @@ for data in ${DATA_CONFIGS}; do
         [ "${seed}" != "42" ] && tag="hydrostates_s${seed}"
         exp="mlp_smoothl1_h24_${data}_v16_${tag}"
         for eval_name in ${EVALS}; do
-            if [ -d "results/${exp}/version_0/${eval_name}/forecast.zarr" ]; then
+            if [ -d "experiments/${exp}/version_0/results/${eval_name}/forecast.zarr" ]; then
                 echo "skip ${exp} eval=${eval_name}: forecast.zarr exists"
                 continue
             fi

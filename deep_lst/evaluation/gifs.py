@@ -62,7 +62,7 @@ DPI = 110
 
 def build_parser():
     parser = argparse.ArgumentParser(description="Animated per-pixel RMSE / skill maps (gif).")
-    parser.add_argument("--experiment", type=str, required=True, help="Experiment name (results/<experiment>/...).")
+    parser.add_argument("--experiment", type=str, required=True, help="Experiment name (experiments/<experiment>/...).")
     parser.add_argument("--version", type=str, default="version_0", help="Experiment version.")
     parser.add_argument("--eval_name", type=str, default="train_mtg_new", help="Eval name (results subfolder).")
     parser.add_argument(

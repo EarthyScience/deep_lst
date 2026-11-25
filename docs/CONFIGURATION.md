@@ -18,7 +18,7 @@ One root file per entry point:
 |---|---|---|
 | `conf/train.yaml` | `deep_lst/train.py` | the groups `sources`, `model`, `objective`, `loss`, `optim`, `horizon`, `data` |
 | `conf/finetune.yaml` | `deep_lst/finetune.py` | all of `conf/train.yaml`, plus its own keys |
-| `conf/infer.yaml` | `scripts/inference/run_inference.py` | the group `eval` |
+| `conf/infer.yaml` | `deep_lst/infer.py` | the group `eval` |
 | `conf/sensitivity.yaml` | `scripts/sensitivity/run_sensitivity.py` | all of `conf/infer.yaml`, plus `sensitivity` |
 | `conf/statistics.yaml` | `scripts/assets/compute_statistics.py` | the group `sources` |
 

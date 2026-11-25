@@ -137,12 +137,15 @@ class ExperimentPaths:
         """
         return self.assets_root / "temporal" / f"time_indices_{split}.npz"
 
-    # --- results paths (separate from experiment dir, keyed by eval name) ---
+    # --- results paths ---
+    # A run's results lie in its own folder, keyed by eval name:
+    # experiments/<experiment>/<version>/results/<eval_name>/. results_root holds the output
+    # that belongs to no single run (exploration, analyses across runs).
 
     results_root: Path = field(default_factory=lambda: Path("./results"))
 
     def results_dir(self, experiment: str, version: str, eval_name: str) -> Path:
-        return self.results_root / experiment / version / eval_name
+        return self.experiment_root / experiment / version / "results" / eval_name
 
     def forecast_path(self, experiment: str, version: str, eval_name: str, suffix: str = "") -> Path:
         path = self.results_dir(experiment, version, eval_name) / f"forecast{suffix}.zarr"

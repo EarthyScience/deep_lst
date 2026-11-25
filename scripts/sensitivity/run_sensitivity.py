@@ -2,12 +2,12 @@
 
 Data: the run's saved config.yml and best checkpoint; the eval dataset built from the same
 preload cache the inference uses (every stored input of the eval sites, normalised), with the
-windows, collator and rollout of scripts/inference/run_inference.py (forecast.PerturbedInference).
+windows, collator and rollout of deep_lst/infer.py (forecast.PerturbedInference).
 Perturbation: the chosen input's days are shuffled per cell in the preloaded columns
 (perturb.permute_days), within calendar months (block=month: day-to-day anomalies only) or across
 the whole record (block=all: seasonal cycle too); every other input stays as it is.
 Output: one forecast store per input,
-results/<experiment>/<version>/<eval>/sensitivity/permute_days_<block>/<modality>.<variable>.zarr,
+experiments/<experiment>/<version>/results/<eval>/sensitivity/permute_days_<block>/<modality>.<variable>.zarr,
 then scores.collect compares every store with the run's own forecast.zarr on the samples where
 both forecasts and the observation are valid: scores.nc (per pixel) and summary.csv (pooled per
 solar window and forecast day). Settings: conf/sensitivity.yaml; the eval dataset follows

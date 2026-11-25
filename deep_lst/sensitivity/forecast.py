@@ -1,7 +1,7 @@
 """Perturbed inference: model, preload and dataset of an experiment are built once, then one
 forecast store is written per perturbed input, next to the run's own forecast.zarr:
 
-    results/<experiment>/<version>/<eval>/sensitivity/<method>_<block>/<modality>.<variable>.zarr
+    experiments/<experiment>/<version>/results/<eval>/sensitivity/<method>_<block>/<modality>.<variable>.zarr
 """
 
 from torch.utils.data import DataLoader

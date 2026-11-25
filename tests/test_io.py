@@ -105,6 +105,14 @@ def test_checkpoint_dir(paths, tmp_path):
     assert paths.checkpoint_dir("run_01", "v0") == (tmp_path / "experiments" / "run_01" / "v0" / "checkpoints")
 
 
+def test_results_lie_in_the_run_folder(paths, tmp_path):
+    run_results = tmp_path / "experiments" / "run_01" / "v0" / "results"
+    assert paths.results_dir("run_01", "v0", "gobabeb") == run_results / "gobabeb"
+    assert paths.forecast_path("run_01", "v0", "gobabeb") == run_results / "gobabeb" / "forecast.zarr"
+    assert paths.forecast_path("run_01", "v0", "gobabeb", "_gated") == run_results / "gobabeb" / "forecast_gated.zarr"
+    assert paths.verification_dir("run_01", "v0", "gobabeb", "verif") == run_results / "gobabeb" / "verif"
+
+
 # ── file resolution ───────────────────────────────────────────────────────────
 
 

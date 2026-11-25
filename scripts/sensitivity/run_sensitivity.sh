@@ -13,7 +13,7 @@
 #      features and statics have no day axis) shuffles that input's days per cell -- within
 #      calendar months (block=month: day-to-day anomalies only) or across the whole record
 #      (block=all: seasonal cycle too) -- runs the 240 h rollout for every init and writes
-#      results/<experiment>/version_0/<eval>/sensitivity/permute_days_<block>/<modality>.<variable>.zarr,
+#      experiments/<experiment>/version_0/results/<eval>/sensitivity/permute_days_<block>/<modality>.<variable>.zarr,
 #   4. scores every store against the run's own forecast.zarr on the samples where both forecasts
 #      and the observation are valid: scores.nc (per pixel) and summary.csv (pooled per solar
 #      window and forecast day), deep_lst/sensitivity/scores.py.

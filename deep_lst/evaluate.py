@@ -2,21 +2,19 @@
 renders every figure. No climpred, no slurm -- run directly after the three verify
 jobs, or any time a derivation convention or plot changes.
 
-Run: python -m deep_lst.evaluation.evaluate --experiment <exp> --eval_name <name>
+Run: python -m deep_lst.evaluate --experiment <exp> --eval_name <name>
 """
 
 import re
 
 import xarray as xr
 
-from deep_lst.utils.io import ExperimentPaths
-
-from .common import build_parser, verification_dir
-from .cubes import pixel_attributes
-from .derive import derive_verif_products, diurnal_scores, solar_hour_month_scores, solar_hour_scores
-from .gifs import month_fields, monthly_verif_path, render_standard_gifs
-from .masks import register_month_windows
-from .plots import (
+from deep_lst.evaluation.common import build_parser, verification_dir
+from deep_lst.evaluation.cubes import pixel_attributes
+from deep_lst.evaluation.derive import derive_verif_products, diurnal_scores, solar_hour_month_scores, solar_hour_scores
+from deep_lst.evaluation.gifs import month_fields, monthly_verif_path, render_standard_gifs
+from deep_lst.evaluation.masks import register_month_windows
+from deep_lst.evaluation.plots import (
     COLORS,
     DIURNAL_EFFICIENCY_ROWS,
     DIURNAL_ERROR_ROWS,
@@ -42,8 +40,9 @@ from .plots import (
     plot_skill_summary,
     plot_solar_hour_months,
 )
-from .tables import _row_groups, write_verif_tables
-from .timeseries import plot_example_forecasts, plot_regime_forecasts, plot_site_forecasts
+from deep_lst.evaluation.tables import _row_groups, write_verif_tables
+from deep_lst.evaluation.timeseries import plot_example_forecasts, plot_regime_forecasts, plot_site_forecasts
+from deep_lst.utils.io import ExperimentPaths
 
 # The dense case studies share one colour range per map kind so their maps compare
 # across regions (set by hand: 98th percentiles of |bias| span 0.7-2.5 K and of

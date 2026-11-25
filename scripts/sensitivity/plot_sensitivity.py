@@ -5,7 +5,7 @@
 
 Per block, writes relevance_<block>_<eval>.pdf (RMSE increase and amplitude error increase,
 day 1 -> day 10) and relevance_leads_<block>_<eval>.pdf (RMSE increase per forecast day) next
-to the stores, into the experiment's results/<experiment>/<version>/<eval>/sensitivity/ folder
+to the stores, into the experiment's experiments/<experiment>/<version>/results/<eval>/sensitivity/ folder
 (--out overrides), and prints the ranked values. The default metric is the increase in Kelvin;
 --metric percent gives the increase relative to the unperturbed RMSE, with "_pct" in the file
 names. Several --experiment values (e.g. seeds) are averaged, into the first experiment's folder.

@@ -81,7 +81,7 @@ for eval_name in "${EVAL_NAMES[@]}"; do
         echo "SKIP ${eval_name}: no WINDOWS/VERIF_MEM entry"
         continue
     fi
-    if [ -z "${AFTER}" ] && [ ! -d "${WORKDIR}/results/${EXPERIMENT}/${VERSION}/${eval_name}/forecast.zarr" ]; then
+    if [ -z "${AFTER}" ] && [ ! -d "${WORKDIR}/experiments/${EXPERIMENT}/${VERSION}/results/${eval_name}/forecast.zarr" ]; then
         echo "SKIP ${eval_name}: no forecast.zarr yet (run the inference first)"
         continue
     fi
@@ -124,7 +124,7 @@ for eval_name in "${EVAL_NAMES[@]}"; do
         --kill-on-invalid-dep=yes --partition=${VERIF_PARTITION} --mem=${EVAL_MEM} --cpus-per-task=2 --time=02:00:00 \
         --job-name="eval_${tag}" \
         --output="${WORKDIR}/scripts/out/eval_${tag}.%j" \
-        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation.evaluate --experiment ${EXPERIMENT} --eval_name ${eval_name} --months ${MONTHS} --version ${VERSION}")
+        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluate --experiment ${EXPERIMENT} --eval_name ${eval_name} --months ${MONTHS} --version ${VERSION}")
     echo "${EXPERIMENT} (${eval_name}): verifs ${JOB_INIT},${JOB_PIXEL},${JOB_ANOM},${JOB_DIURNAL}${JOB_MONTHLY:+,${JOB_MONTHLY}} -> evaluate ${JOB_EVAL}"
 done
 echo "Done. Monitor: squeue -u \$USER"

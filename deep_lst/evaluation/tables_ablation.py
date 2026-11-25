@@ -90,7 +90,7 @@ def _tex_escaped(rows):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--experiments", nargs="+", required=True, help="run names under results/")
+    parser.add_argument("--experiments", nargs="+", required=True, help="run names under experiments/")
     parser.add_argument("--eval_name", required=True, help="eval region the runs were verified on")
     parser.add_argument("--version", default="version_0")
     parser.add_argument("--window", default="all", help="verification window for the totals")

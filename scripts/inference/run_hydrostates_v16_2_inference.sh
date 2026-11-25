@@ -32,11 +32,11 @@ for data in ${DATA_CONFIGS}; do
         [ "${seed}" != "42" ] && tag="hydrostates_s${seed}"
         exp="mlp_smoothl1_h24_${data}_v16.2_${tag}"
         for eval_name in ${EVALS}; do
-            if [ -d "results/${exp}/version_0/${eval_name}/forecast.zarr" ]; then
+            if [ -d "experiments/${exp}/version_0/results/${eval_name}/forecast.zarr" ]; then
                 echo "skip ${exp} eval=${eval_name}: forecast.zarr exists"
                 continue
             fi
-            cmd="srun python3 ${WORKDIR}/scripts/inference/run_inference.py eval=${eval_name} experiment=${exp} version=version_0 best=true"
+            cmd="srun python3 ${WORKDIR}/deep_lst/infer.py eval=${eval_name} experiment=${exp} version=version_0 best=true"
             if $DRY_RUN; then
                 echo "[dry] ${exp} eval=${eval_name}"
                 continue

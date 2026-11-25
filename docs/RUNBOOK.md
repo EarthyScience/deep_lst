@@ -63,8 +63,8 @@ and SLURM launchers). The directories below are gitignored and have to be set up
 |---|---|---|
 | `assets/` | index files, normalisation statistics, baselines (section 4) | **provided by the maintainer on request**, or computed (statistics, baselines) |
 | `scripts/out/` | SLURM job logs | create it yourself; SLURM does not create it and jobs die silently without it |
-| `experiments/` | per-run outputs: config, metrics, checkpoints | created by training |
-| `results/` | forecasts, verification, tables, plots | created by inference and evaluation |
+| `experiments/` | per-run outputs: config, metrics, checkpoints; under `<run>/<version>/results/<eval>/` the forecasts, verification, tables and plots of that run | created by training, inference and evaluation |
+| `results/` | output that belongs to no single run: exploration and analyses across runs | created by the exploration and analysis scripts |
 | `wandb/` | local W&B run files | created by training |
 
 Create the skeleton after cloning:
@@ -334,13 +334,13 @@ runs pass `seed=<n>` and put it into `tag`, because the seed is not part of the 
 Roll a trained model out over an evaluation set (`conf/eval/<eval>.yaml`):
 
 ```
-python scripts/inference/run_inference.py eval=<eval> experiment=<run> version=version_0 \
+python deep_lst/infer.py eval=<eval> experiment=<run> version=version_0 \
     best=true inference_horizon=240 'splits.test.init_hours=[0, 6, 12, 18]'
 ```
 
 Run it as a GPU job (1 GPU, 32 CPUs, 256 GB, a few hours). The existing inference launchers
 add `unset SLURM_MEM_PER_GPU SLURM_MEM_PER_CPU` before `srun`; keep that line.
-Output: `results/<run>/<version>/<eval>/forecast.zarr`. The inference preload
+Output: `experiments/<run>/<version>/results/<eval>/forecast.zarr`. The inference preload
 cache is keyed on the evaluation set, so the first job per set builds it (same race caveat as
 training). Use a validation-period evaluation set for model selection and keep the test-year
 sets for final numbers.
@@ -353,7 +353,7 @@ Three verification jobs per run, then one evaluation job depending on them:
 python -m deep_lst.evaluation.verif_init  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
 python -m deep_lst.evaluation.verif_pixel --experiment <run> --eval_name <eval> --version version_0 --windows all day night
 python -m deep_lst.evaluation.verif_anom  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
-python -m deep_lst.evaluation.evaluate    --experiment <run> --eval_name <eval> --version version_0
+python -m deep_lst.evaluate    --experiment <run> --eval_name <eval> --version version_0
 ```
 
 A fourth pass, `verif_diurnal` (called with `--experiment`, `--eval_name` and `--version`), feeds
@@ -364,7 +364,7 @@ the diurnal figures; `evaluate` skips them when it has not run.
 The verification jobs are memory-bound (`big` partition, several hundred GB to 1 TB for dense
 regions; a holdout of a few hundred sites needs much less). `evaluate` derives skill against
 climatology and persistence, tables and figures into
-`results/<run>/<version>/<eval>/{verif,scores,tables,plots}`. Windows such as `kg_arid`,
+`experiments/<run>/<version>/results/<eval>/{verif,scores,tables,plots}`. Windows such as `kg_arid`,
 `kg_tropical`, `kg_temperate` give per-climate-class skill, which is what relates model
 performance to the composition of the training set.
 

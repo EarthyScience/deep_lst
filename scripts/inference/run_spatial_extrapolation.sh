@@ -53,6 +53,6 @@ for eval in "${EVALS[@]}"; do
         --cpus-per-task=${JOB_CPUS} --mem=${JOB_MEM} --nodes=1 --time=${JOB_TIME} \
         --output="${WORKDIR}/scripts/out/inference_${name}.%j" \
         --job-name="inf_${name}" \
-        --wrap="${PREAMBLE} && srun python3 ${WORKDIR}/scripts/inference/run_inference.py eval=${eval} ${STRIDE_ARGS} ${HYDRA_STR}")
+        --wrap="${PREAMBLE} && srun python3 ${WORKDIR}/deep_lst/infer.py eval=${eval} ${STRIDE_ARGS} ${HYDRA_STR}")
     echo "${name}: ${JOB}"
 done

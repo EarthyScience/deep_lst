@@ -31,7 +31,7 @@ ENTRY_POINTS = {
     "train_transformer.sh": "train",
     "finetune.py": "finetune",
     "run_finetune.sh": "finetune",
-    "run_inference.py": "infer",
+    "infer.py": "infer",
     "run_sensitivity.py": "sensitivity",
     "compute_statistics.py": "statistics",
 }
@@ -223,7 +223,7 @@ def test_the_reader_finds_the_command_lines_it_is_meant_to():
             "    sbatch --time=1:00:00 ${LAUNCH} model=mlp ${ARGS} \\",
             "        data=${data} seed=${seed} ${extra}",
             "done",
-            "srun python3 run_inference.py eval=gobabeb 'splits.test.init_hours=[0, 6]' && echo done=1",
+            "srun python3 infer.py eval=gobabeb 'splits.test.init_hours=[0, 6]' && echo done=1",
         ]
     )
     lines = _logical_lines(script)

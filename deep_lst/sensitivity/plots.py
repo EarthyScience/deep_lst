@@ -1,6 +1,6 @@
 """Figures of the input sensitivity of a trained run.
 
-Input: results/<experiment>/<version>/<eval>/sensitivity/permute_days_<block>/summary.csv,
+Input: experiments/<experiment>/<version>/results/<eval>/sensitivity/permute_days_<block>/summary.csv,
 written by deep_lst.sensitivity.scores: the pooled RMSE of the run's own forecast and of the
 forecast with one input's days permuted, per variable, window and forecast day. The figures
 show the increase of that RMSE, in Kelvin (metric "kelvin", the default) or in percent of the

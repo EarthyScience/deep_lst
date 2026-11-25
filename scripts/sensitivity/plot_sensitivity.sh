@@ -1,7 +1,7 @@
 #!/bin/bash
 # Figures of the input sensitivity of one run (deep_lst/sensitivity/plots.py), once the
 # summary.csv of each block exists (run_sensitivity.sh). Written next to the stores, into the
-# run's results/<experiment>/version_0/<eval>/sensitivity/ folder:
+# run's experiments/<experiment>/version_0/results/<eval>/sensitivity/ folder:
 #   relevance_<eval>.pdf        inputs ranked by the RMSE increase when permuted,
 #                               panels = block (month, all) x forecast day (1, 10)
 #   relevance_leads_<eval>.pdf  the same per forecast day as a heatmap (month block)

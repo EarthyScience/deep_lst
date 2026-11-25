@@ -63,7 +63,7 @@ PREAMBLE="cd ${WORKDIR} && source ${WORKDIR}/.venv/bin/activate && export PYTHON
 
 submit_cells () {  # submit_cells <experiment> <eval>
     local exp=$1 eval_name=$2 tag="${1}_${2}"
-    if [ ! -d "results/${exp}/version_0/${eval_name}/forecast.zarr" ]; then
+    if [ ! -d "experiments/${exp}/version_0/results/${eval_name}/forecast.zarr" ]; then
         echo "SKIP ${tag}: no forecast.zarr"
         return
     fi

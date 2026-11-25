@@ -67,7 +67,7 @@ def lookback_hours(paths, experiment, version):
 def build_parser(extra_windows=()):
     """extra_windows: window names a verifier computes itself, beyond the masks (verif_cell's "amplitude")."""
     parser = argparse.ArgumentParser(description="Verify model and baselines with climpred.")
-    parser.add_argument("--experiment", type=str, required=True, help="Experiment name (results/<experiment>/...).")
+    parser.add_argument("--experiment", type=str, required=True, help="Experiment name (experiments/<experiment>/...).")
     parser.add_argument("--version", type=str, default="version_0", help="Experiment version.")
     parser.add_argument(
         "--eval_name",
