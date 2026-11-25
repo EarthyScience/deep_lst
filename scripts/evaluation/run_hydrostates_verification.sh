@@ -76,7 +76,7 @@ submit_cells () {  # submit_cells <experiment> <eval>
     local job
     job=$(sbatch --parsable "${dependency[@]}" --partition=big --mem=${CELL_MEM[$eval_name]} --cpus-per-task=4 \
         --time=03:00:00 --job-name="vcell_${tag}" --output="${WORKDIR}/scripts/out/vcell_${tag}.%j" \
-        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation_climpred.verif_cell --experiment ${exp} --eval_name ${eval_name} --windows ${CELL_WINDOWS[$eval_name]}")
+        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation.verif_cell --experiment ${exp} --eval_name ${eval_name} --windows ${CELL_WINDOWS[$eval_name]}")
     echo "${exp} (${eval_name}): verif_cell ${job}"
 }
 

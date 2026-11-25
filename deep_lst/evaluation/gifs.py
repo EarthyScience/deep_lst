@@ -11,7 +11,7 @@ too sparse to read as maps.
 The day frames come from scores/pixel_daily.nc (window 'all', written by evaluate).
 The month frames need verif/by_pixel_monthly.nc from
 
-    python -m deep_lst.evaluation_climpred.verif_pixel --experiment <exp> --eval_name <name> --windows all --monthly
+    python -m deep_lst.evaluation.verif_pixel --experiment <exp> --eval_name <name> --windows all --monthly
 
 (thirteen stacked windows: ~450G on train_mtg_new; run_climpred.sh submits it for the
 training sites), pooled into forecast days exactly as derive.py pools by_pixel.nc
@@ -27,7 +27,7 @@ the animation runs.
 evaluate renders the standard set (render_standard_gifs): the bias as a single map over
 the forecast days, and the pair over the months per variable where the month windows
 were verified. This entry point renders one gif of any combination:
-    python -m deep_lst.evaluation_climpred.gifs --experiment <exp> --layout single --over month --variable rmse --day 10
+    python -m deep_lst.evaluation.gifs --experiment <exp> --layout single --over month --variable rmse --day 10
 """
 
 import argparse

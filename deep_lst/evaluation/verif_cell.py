@@ -18,7 +18,7 @@ names of the other windows (bias_model = signed amplitude error, mse_model, n = 
 mse_<reference>) and adds amplitude_obs, amplitude_model_full and the two coverage flags.
 Meaningful for 00 UTC inits, whose 24-lead day is a solar day; the init-level export keeps those.
 
-Run: python -m deep_lst.evaluation_climpred.verif_cell --experiment <exp> --eval_name eval_mtg \\
+Run: python -m deep_lst.evaluation.verif_cell --experiment <exp> --eval_name eval_mtg \\
          --windows all day night amplitude h00_04 h04_08 h08_12 h12_16 h16_20 h20_24
 """
 

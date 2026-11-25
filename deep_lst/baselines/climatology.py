@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from deep_lst.baselines.base import _ANCHOR_MODALITY, BaselineExtractor
-from deep_lst.evaluation_climpred.masks import DAY_HOURS, NIGHT_HOURS
+from deep_lst.evaluation.masks import DAY_HOURS, NIGHT_HOURS
 
 # Reference-period anomaly statistics written next to the climatology (see
 # anomaly_statistics): empirical quantiles of the dekad means, the valid daily values a

@@ -3,7 +3,7 @@
 Saves raw material only: mse and bias of the model and of the baselines, the counts,
 and the per-pixel sufficient statistics of the obs (NSE denominator, nRMSE span) and of
 the anomalies (centered ACC, anomaly R2); dispersion, maps and forecast limits are
-derived in derive.py. Run from notebooks/: python -m deep_lst.evaluation_climpred.verif_pixel
+derived in derive.py. Run from notebooks/: python -m deep_lst.evaluation.verif_pixel
 """
 
 import xarray as xr

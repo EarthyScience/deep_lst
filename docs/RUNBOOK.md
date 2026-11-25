@@ -350,10 +350,10 @@ sets for final numbers.
 Three verification jobs per run, then one evaluation job depending on them:
 
 ```
-python -m deep_lst.evaluation_climpred.verif_init  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
-python -m deep_lst.evaluation_climpred.verif_pixel --experiment <run> --eval_name <eval> --version version_0 --windows all day night
-python -m deep_lst.evaluation_climpred.verif_anom  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
-python -m deep_lst.evaluation_climpred.evaluate    --experiment <run> --eval_name <eval> --version version_0
+python -m deep_lst.evaluation.verif_init  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
+python -m deep_lst.evaluation.verif_pixel --experiment <run> --eval_name <eval> --version version_0 --windows all day night
+python -m deep_lst.evaluation.verif_anom  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
+python -m deep_lst.evaluation.evaluate    --experiment <run> --eval_name <eval> --version version_0
 ```
 
 A fourth pass, `verif_diurnal` (called with `--experiment`, `--eval_name` and `--version`), feeds

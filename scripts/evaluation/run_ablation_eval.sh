@@ -27,7 +27,7 @@ LOSS="transformer_smoothl1_h24_full_v14_lb168_emb transformer_smoothl1_h24_full_
 DATA="transformer_smoothl1_h24_full_glofas_v14_lb168_int_noinc transformer_smoothl1_h24_noera5_v14_lb168_int_noinc transformer_smoothl1_h24_noera5land_v14_lb168_int_noinc transformer_smoothl1_h24_full_v14_lb168_int_noinc transformer_smoothl1_h24_nosevaux_v14_lb168_int_noinc"
 HORIZON="transformer_smoothl1_h12_full_v14_lb168_int_noinc transformer_smoothl1_h24_full_v14_lb168_int_noinc transformer_smoothl1_h72_full_v14_lb168_int_noinc"
 
-TABLES="python3 -m deep_lst.evaluation_climpred.tables_ablation --eval_name ${EVAL_NAME}"
+TABLES="python3 -m deep_lst.evaluation.tables_ablation --eval_name ${EVAL_NAME}"
 TABLE_CMDS="${TABLES} --experiments ${BACKBONE_LOOKBACK} --out tables/ablation_backbone_lookback \
  && ${TABLES} --experiments ${STATIC} --out tables/ablation_static \
  && ${TABLES} --experiments ${LOSS} --out tables/ablation_loss \

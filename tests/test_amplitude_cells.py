@@ -4,7 +4,7 @@ with the coverage rule (the statistic only; verif_cell wires it to the cubes).""
 import numpy as np
 import xarray as xr
 
-from deep_lst.evaluation_climpred.stats import amplitude_cells
+from deep_lst.evaluation.stats import amplitude_cells
 
 LEADS = np.arange(1, 49)  # two forecast days of a 00 UTC init at longitude 0: solar hour = lead % 24
 MEAN = 300.0

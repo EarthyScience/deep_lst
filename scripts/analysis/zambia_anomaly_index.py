@@ -15,7 +15,7 @@ Definition of the index
 
 2. Daytime window. Only hours whose LOCAL SOLAR hour falls in DAY_HOURS (inclusive at
    both ends) are kept. Local solar hour is (UTC hour + lon / 15) mod 24. DAY_HOURS is
-   imported from deep_lst.evaluation_climpred.masks -- the single definition shared with
+   imported from deep_lst.evaluation.masks -- the single definition shared with
    the verification masks and with the sigma below, so the three can never disagree.
 
 3. Daily mean. The kept hourly anomalies are averaged per calendar day and pixel, and
@@ -49,8 +49,8 @@ import matplotlib.pyplot as plt
 import numpy as np
 import xarray as xr
 
-from deep_lst.evaluation_climpred.cubes import baseline_cube, obs_series, prepare_initialised
-from deep_lst.evaluation_climpred.masks import DAY_HOURS
+from deep_lst.evaluation.cubes import baseline_cube, obs_series, prepare_initialised
+from deep_lst.evaluation.masks import DAY_HOURS
 from deep_lst.utils.io import ExperimentPaths
 
 PATHS = ExperimentPaths()

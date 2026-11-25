@@ -98,33 +98,33 @@ for eval_name in "${EVAL_NAMES[@]}"; do
     JOB_INIT=$(sbatch --parsable "${VERIF_DEP[@]}" --partition=${VERIF_PARTITION} --mem=${mem} --cpus-per-task=4 --time=06:00:00 \
         --job-name="vinit_${tag}" \
         --output="${WORKDIR}/scripts/out/vinit_${tag}.%j" \
-        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation_climpred.verif_init ${ARGS}")
+        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation.verif_init ${ARGS}")
     JOB_PIXEL=$(sbatch --parsable "${VERIF_DEP[@]}" --partition=${VERIF_PARTITION} --mem=${mem} --cpus-per-task=4 --time=06:00:00 \
         --job-name="vpix_${tag}" \
         --output="${WORKDIR}/scripts/out/vpix_${tag}.%j" \
-        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation_climpred.verif_pixel ${ARGS}")
+        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation.verif_pixel ${ARGS}")
     JOB_ANOM=$(sbatch --parsable "${VERIF_DEP[@]}" --partition=${VERIF_PARTITION} --mem=${mem} --cpus-per-task=4 --time=06:00:00 \
         --job-name="vanom_${tag}" \
         --output="${WORKDIR}/scripts/out/vanom_${tag}.%j" \
-        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation_climpred.verif_anom ${ARGS}")
+        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation.verif_anom ${ARGS}")
     JOB_DIURNAL=$(sbatch --parsable "${VERIF_DEP[@]}" --partition=${VERIF_PARTITION} --mem=${DIURNAL_MEM} --cpus-per-task=4 --time=03:00:00 \
         --job-name="vdiur_${tag}" \
         --output="${WORKDIR}/scripts/out/vdiur_${tag}.%j" \
-        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation_climpred.verif_diurnal --experiment ${EXPERIMENT} --eval_name ${eval_name} --version ${VERSION}")
+        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation.verif_diurnal --experiment ${EXPERIMENT} --eval_name ${eval_name} --version ${VERSION}")
     EVAL_DEPS="${JOB_INIT}:${JOB_PIXEL}:${JOB_ANOM}:${JOB_DIURNAL}"
     JOB_MONTHLY=""
     if $gifs; then
         JOB_MONTHLY=$(sbatch --parsable "${VERIF_DEP[@]}" --partition=${VERIF_PARTITION} --mem=${mem} --cpus-per-task=4 --time=06:00:00 \
             --job-name="vpixm_${tag}" \
             --output="${WORKDIR}/scripts/out/vpixm_${tag}.%j" \
-            --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation_climpred.verif_pixel --experiment ${EXPERIMENT} --eval_name ${eval_name} --windows all --monthly --version ${VERSION}")
+            --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation.verif_pixel --experiment ${EXPERIMENT} --eval_name ${eval_name} --windows all --monthly --version ${VERSION}")
         EVAL_DEPS="${EVAL_DEPS}:${JOB_MONTHLY}"
     fi
     JOB_EVAL=$(sbatch --parsable --dependency=afterok:${EVAL_DEPS} \
         --kill-on-invalid-dep=yes --partition=${VERIF_PARTITION} --mem=${EVAL_MEM} --cpus-per-task=2 --time=02:00:00 \
         --job-name="eval_${tag}" \
         --output="${WORKDIR}/scripts/out/eval_${tag}.%j" \
-        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation_climpred.evaluate --experiment ${EXPERIMENT} --eval_name ${eval_name} --months ${MONTHS} --version ${VERSION}")
+        --wrap="${PREAMBLE} && python3 -m deep_lst.evaluation.evaluate --experiment ${EXPERIMENT} --eval_name ${eval_name} --months ${MONTHS} --version ${VERSION}")
     echo "${EXPERIMENT} (${eval_name}): verifs ${JOB_INIT},${JOB_PIXEL},${JOB_ANOM},${JOB_DIURNAL}${JOB_MONTHLY:+,${JOB_MONTHLY}} -> evaluate ${JOB_EVAL}"
 done
 echo "Done. Monitor: squeue -u \$USER"

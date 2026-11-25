@@ -3,7 +3,7 @@ forecast.zarr, on the samples where both forecasts and the observation are valid
 
 The windows all/day/night pool the hourly errors of the solar-hour masks. The window
 "amplitude" is the diurnal amplitude error of every forecast day, with the estimator and
-coverage rule of the per-cell verification (evaluation_climpred.stats.amplitude_cells, as in
+coverage rule of the per-cell verification (evaluation.stats.amplitude_cells, as in
 verif_cell): forecast minus obs amplitude over the jointly observed hours of the day, kept when
 at least MIN_OBSERVED_HOURS joint hours include one in the peak and one in the trough window.
 Both forecasts exist on the same clear-init days, so every comparison is paired; in that window
@@ -17,10 +17,10 @@ delta, share of pixels with a positive delta) into the sensitivity folder.
 import numpy as np
 import xarray as xr
 
-from deep_lst.evaluation_climpred.cubes import obs_cube, obs_series, prepare_initialised
-from deep_lst.evaluation_climpred.masks import MASKS, solar_hour_mask
-from deep_lst.evaluation_climpred.stats import amplitude_cells
-from deep_lst.evaluation_climpred.verif_cell import AMPLITUDE_WINDOW, PEAK_HOURS, TROUGH_HOURS
+from deep_lst.evaluation.cubes import obs_cube, obs_series, prepare_initialised
+from deep_lst.evaluation.masks import MASKS, solar_hour_mask
+from deep_lst.evaluation.stats import amplitude_cells
+from deep_lst.evaluation.verif_cell import AMPLITUDE_WINDOW, PEAK_HOURS, TROUGH_HOURS
 
 WINDOWS = ("all", "day", "night", AMPLITUDE_WINDOW)
 

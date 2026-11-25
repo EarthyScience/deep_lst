@@ -48,9 +48,9 @@ uv run python deep_lst/train.py model=mlp objective=rollout _spatial=<selection>
 # 3. inference: roll the trained run out over an evaluation set
 uv run python scripts/inference/run_inference.py eval=<eval> experiment=<run>
 # 4. verification against the observations and the reference forecasts
-uv run python -m deep_lst.evaluation_climpred.verif_init --experiment <run> --eval_name <eval>
+uv run python -m deep_lst.evaluation.verif_init --experiment <run> --eval_name <eval>
 # 5. scores, tables and figures from the saved verification files
-uv run python -m deep_lst.evaluation_climpred.evaluate --experiment <run> --eval_name <eval>
+uv run python -m deep_lst.evaluation.evaluate --experiment <run> --eval_name <eval>
 ```
 
 `<selection>` names a set of training pixels, `<eval>` an evaluation set configured in
@@ -67,7 +67,7 @@ forecasts that `scripts/assets/run_baselines.py` extracts once per evaluation se
 | `deep_lst/models/` | the MLP and transformer backbones, and the embedding of categorical static inputs they share |
 | `deep_lst/losses/` | training objectives: the autoregressive rollout loss and the losses for diagnostic targets |
 | `deep_lst/baselines/` | reference forecasts at the evaluation pixels: persistence, climatology, ERA5 and ERA5-Land |
-| `deep_lst/evaluation_climpred/` | verification of the forecasts against observations and baselines; derives scores, tables and figures |
+| `deep_lst/evaluation/` | verification of the forecasts against observations and baselines; derives scores, tables and figures |
 | `deep_lst/sensitivity/` | input sensitivity of a trained model: forecasts with one input perturbed at a time |
 | `deep_lst/exploration/` | stand-alone analyses of the data and the site sampling; not part of the pipeline |
 | `deep_lst/nas/` | hyper-parameter search |

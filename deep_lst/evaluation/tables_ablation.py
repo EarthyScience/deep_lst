@@ -12,7 +12,7 @@ like MSE, so it is a summary, not a re-verification; the per-lead curves stay th
 reference. A run whose scores are missing (still training, typo) renders as a MISSING
 row and is announced, so partial tables can be compiled while runs trickle in.
 
-Run: python -m deep_lst.evaluation_climpred.tables_ablation \
+Run: python -m deep_lst.evaluation.tables_ablation \
         --experiments <exp> [<exp> ...] --eval_name <name> [--out tables/ablation]
 """
 

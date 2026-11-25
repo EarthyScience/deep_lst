@@ -2,7 +2,7 @@
 renders every figure. No climpred, no slurm -- run directly after the three verify
 jobs, or any time a derivation convention or plot changes.
 
-Run: python -m deep_lst.evaluation_climpred.evaluate --experiment <exp> --eval_name <name>
+Run: python -m deep_lst.evaluation.evaluate --experiment <exp> --eval_name <name>
 """
 
 import re

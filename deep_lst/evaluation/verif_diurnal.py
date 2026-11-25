@@ -12,7 +12,7 @@ derive.diurnal_scores pools the pixels into the regimes; evaluate draws the diur
 figures when verif/diurnal.nc exists. --windows is accepted but unused: the solar hour
 replaces the windows.
 
-Run: python -m deep_lst.evaluation_climpred.verif_diurnal --experiment <exp> --eval_name <name>
+Run: python -m deep_lst.evaluation.verif_diurnal --experiment <exp> --eval_name <name>
 """
 
 import xarray as xr

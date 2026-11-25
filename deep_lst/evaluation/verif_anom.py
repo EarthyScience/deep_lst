@@ -1,7 +1,7 @@
 """Anomaly verification: centered ACC (pearson_r), the obs-anomaly variance for the
 hourly anomaly R2, and the anomaly moment sums from which any correlation, variance
 or mse pooled over leads (the day-level table cells) follows exactly.
-Run: python -m deep_lst.evaluation_climpred.verif_anom
+Run: python -m deep_lst.evaluation.verif_anom
 """
 
 import xarray as xr
