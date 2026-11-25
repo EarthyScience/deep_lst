@@ -1,4 +1,4 @@
-"""Tests for deep_lst/inference.py
+"""Tests for deep_lst/inference/forecast.py
 
 Hermetic — no zarr stores, no real data, no GPU required.
 
