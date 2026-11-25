@@ -21,6 +21,8 @@ The ground truth of what a run did is `experiments/<run>/version_N/config.yml`, 
 
 - Run everything from the repo root, with `.venv/bin/python` or `uv run`, never a bare `python`.
 - Network needs `ml proxy` (git, uv, wandb).
+- The package does not depend on eodata. The product stores are read by `deep_lst/stores/`;
+  where they lie is set in `conf/paths.yaml`.
 - Do not run checkpoints of the publication tag `DeepLST_v1.0.0` from `develop`
   (`docs/ARCHITECTURE.md`, section 2).
 - `assets/`, `experiments/`, `results/`, `plots/`, `tables/`, `notebooks/` and `scripts/out/` are
