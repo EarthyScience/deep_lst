@@ -1,0 +1,239 @@
+"""The SLURM launcher (deep_lst/launch.py) and the files it reads.
+
+Covered:
+  - every conf/experiments/<name>.yaml composes and is named after the run it composes
+  - every conf/campaign/<name>.yaml is well formed and names runs and eval sets the launcher
+    can use
+  - the jobs of a campaign on a new run, and their dependencies
+  - inference and evaluation of an existing run without an experiment file
+  - stages whose output exists are skipped
+  - seed replicates, month windows and an init fill that deviates from the trained one
+"""
+
+from pathlib import Path
+
+import pytest
+
+from deep_lst import launch
+from deep_lst.evaluation.masks import MASKS
+from deep_lst.utils.io import CONF_DIR, ExperimentPaths
+
+FIXTURE_DIR = Path(__file__).parent / "fixtures"
+EXPERIMENTS = sorted(path.stem for path in (CONF_DIR / "experiments").glob("*.yaml"))
+CAMPAIGNS = sorted(path.stem for path in (CONF_DIR / "campaign").glob("*.yaml"))
+EXAMPLE = "v18_mlp_rollout_smoothl1_h24_full"
+HOLDOUT = "eval_mtg_new_val"
+ALL_STAGES = ("train", "infer", "evaluate")
+
+
+@pytest.fixture
+def paths(tmp_path):
+    return ExperimentPaths(experiment_root=tmp_path / "experiments")
+
+
+def new_run_campaign():
+    return {"stages": list(ALL_STAGES), "runs": [EXAMPLE], "evals": [HOLDOUT, "train_mtg_new"]}
+
+
+def existing_run(paths, name):
+    """A trained run without an experiment file: its folder with a saved config."""
+    version_dir = paths.experiment_dir(name) / launch.VERSION
+    version_dir.mkdir(parents=True)
+    saved_config = (FIXTURE_DIR / "config_v1_default.yml").read_text()
+    (version_dir / "config.yml").write_text(saved_config)
+    (paths.results_dir(name, launch.VERSION, HOLDOUT) / "forecast.zarr").mkdir(parents=True)
+
+
+# ── the tracked files ─────────────────────────────────────────────────────────
+
+
+@pytest.mark.parametrize("name", EXPERIMENTS)
+def test_experiment_file_is_named_after_its_run(name):
+    launch.check_experiment_file(name)
+    run_name = launch.compose_experiment(name)[1]
+    assert run_name == name
+
+
+@pytest.mark.parametrize("name", CAMPAIGNS)
+def test_campaign_file_names_what_the_launcher_can_use(name):
+    campaign = launch.read_campaign(name)
+
+    if "train" in campaign["stages"]:
+        for run_name in campaign["runs"]:
+            assert launch.experiment_path(run_name).exists(), run_name
+    for eval_name in campaign.get("evals", []):
+        verification = launch.read_verification(eval_name)
+        assert set(verification["windows"]) <= set(MASKS)
+    for profile in campaign.get("slurm", {}).values():
+        assert (CONF_DIR / "slurm" / f"{profile}.yaml").exists()
+
+
+def test_unknown_campaign_key_is_refused():
+    campaign = new_run_campaign()
+    campaign["eval"] = [HOLDOUT]
+
+    with pytest.raises(ValueError, match="unknown keys"):
+        launch.check_campaign(campaign)
+
+
+# ── a campaign on a new run ───────────────────────────────────────────────────
+
+
+def test_jobs_of_a_new_run(paths):
+    jobs, skipped = launch.plan_campaign(new_run_campaign(), ALL_STAGES, False, paths)
+    assert skipped == []
+    names = [job.name for job in jobs]
+    assert len(names) == len(set(names))
+
+    by_name = {job.name: job for job in jobs}
+    train = by_name[f"train_{EXAMPLE}"]
+    assert train.command == ["srun", "python3", "deep_lst/train.py", f"+experiments={EXAMPLE}"]
+    assert train.profile == "gpu_mlp"
+    assert train.after == []
+
+    infer = by_name[f"infer_{EXAMPLE}_{HOLDOUT}"]
+    assert infer.command[-2:] == [f"eval={HOLDOUT}", f"experiment={EXAMPLE}"]
+    assert infer.after == [train.name]
+
+    verify_init = by_name[f"vinit_{EXAMPLE}_{HOLDOUT}"]
+    assert verify_init.after == [infer.name]
+    assert verify_init.memory == "320G"
+
+    evaluate = by_name[f"eval_{EXAMPLE}_{HOLDOUT}"]
+    assert evaluate.command == ["python3", "-m", "deep_lst.evaluate", "--experiment", EXAMPLE, "--eval_name", HOLDOUT]
+    verify_names = [f"{prefix}_{EXAMPLE}_{HOLDOUT}" for prefix in ("vinit", "vpix", "vanom", "vdiur")]
+    assert evaluate.after == verify_names
+
+    # train_mtg_new has one more verify pass, for the month maps
+    assert f"vpixm_{EXAMPLE}_train_mtg_new" in by_name
+    assert f"vpixm_{EXAMPLE}_{HOLDOUT}" not in by_name
+
+
+def test_sbatch_line_carries_profile_memory_and_dependency(paths):
+    jobs, _ = launch.plan_campaign(new_run_campaign(), ALL_STAGES, False, paths)
+    by_name = {job.name: job for job in jobs}
+    verify_init = by_name[f"vinit_{EXAMPLE}_{HOLDOUT}"]
+
+    command = launch.sbatch_command(verify_init, {f"infer_{EXAMPLE}_{HOLDOUT}": "123"})
+
+    assert "--partition=big" in command
+    assert "--mem=320G" in command
+    assert "--dependency=afterok:123" in command
+    job_script = command.index(launch.JOB_SCRIPT)
+    assert command[job_script + 1 : job_script + 4] == ["python3", "-m", "deep_lst.evaluation.verif_init"]
+
+
+def test_finished_stages_are_skipped(paths):
+    results_dir = paths.results_dir(EXAMPLE, launch.VERSION, HOLDOUT)
+    (results_dir / "forecast.zarr").mkdir(parents=True)
+    (results_dir / "tables").mkdir()
+    (results_dir / "tables" / "scores.csv").touch()
+
+    jobs, skipped = launch.plan_campaign(new_run_campaign(), ALL_STAGES, False, paths)
+
+    names = [job.name for job in jobs]
+    assert f"train_{EXAMPLE}" not in names
+    assert not [name for name in names if name.endswith(HOLDOUT)]
+    assert f"infer_{EXAMPLE}_train_mtg_new" in names
+    assert len(skipped) == 3
+
+    jobs, _ = launch.plan_campaign(new_run_campaign(), ("infer", "evaluate"), True, paths)
+    names = [job.name for job in jobs]
+    assert f"infer_{EXAMPLE}_{HOLDOUT}" in names
+    assert f"eval_{EXAMPLE}_{HOLDOUT}" in names
+
+
+def test_seed_replicates_are_named_by_their_seed(paths):
+    campaign = new_run_campaign()
+    campaign["seeds"] = [42, 7]
+
+    jobs, _ = launch.plan_campaign(campaign, ("train",), False, paths)
+
+    assert [job.name for job in jobs] == [f"train_{EXAMPLE}", f"train_{EXAMPLE}_s7"]
+    assert jobs[1].command[-3:] == [f"+experiments={EXAMPLE}", "seed=7", "tag=s7"]
+
+
+def test_experiment_file_with_another_name_is_refused(monkeypatch, tmp_path, paths):
+    conf_dir = tmp_path / "conf"
+    (conf_dir / "experiments").mkdir(parents=True)
+    for entry in CONF_DIR.iterdir():
+        if entry.name != "experiments":
+            (conf_dir / entry.name).symlink_to(entry)
+    source = CONF_DIR / "experiments" / f"{EXAMPLE}.yaml"
+    (conf_dir / "experiments" / "my_run.yaml").write_text(source.read_text())
+    monkeypatch.setattr(launch, "CONF_DIR", conf_dir)
+    campaign = {"stages": ["train"], "runs": ["my_run"]}
+
+    with pytest.raises(ValueError, match=f"rename the file to {EXAMPLE}.yaml"):
+        launch.plan_campaign(campaign, ("train",), False, paths)
+
+
+# ── a campaign on an existing run, without an experiment file ─────────────────
+
+
+def test_existing_run_needs_no_experiment_file(paths):
+    existing_run(paths, "old_run")
+    campaign = {"stages": ["infer", "evaluate"], "runs": ["old_run"], "evals": [HOLDOUT, "train_mtg_new"]}
+
+    jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+
+    names = [job.name for job in jobs]
+    assert skipped == [f"infer old_run on {HOLDOUT}: forecast.zarr exists"]
+    assert f"eval_old_run_{HOLDOUT}" in names
+    by_name = {job.name: job for job in jobs}
+    assert by_name[f"vinit_old_run_{HOLDOUT}"].after == []
+    assert by_name["infer_old_run_train_mtg_new"].after == []
+    assert by_name["vinit_old_run_train_mtg_new"].after == ["infer_old_run_train_mtg_new"]
+
+
+def test_run_without_experiment_file_cannot_be_trained(paths):
+    campaign = {"stages": ["train"], "runs": ["old_run"]}
+
+    with pytest.raises(ValueError, match="cannot be trained"):
+        launch.plan_campaign(campaign, ("train",), False, paths)
+
+
+def test_untrained_run_is_skipped(paths):
+    campaign = {"stages": ["infer", "evaluate"], "runs": ["old_run"], "evals": [HOLDOUT]}
+
+    jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+
+    assert jobs == []
+    assert skipped == [f"old_run on {HOLDOUT}: no trained run"]
+
+
+def test_months_reach_the_climpred_passes_and_evaluate(paths):
+    existing_run(paths, "old_run")
+    campaign = {"stages": ["evaluate"], "runs": ["old_run"], "evals": [HOLDOUT]}
+    campaign["evaluate"] = {"months": [1, 2, 3, 4]}
+
+    jobs, _ = launch.plan_campaign(campaign, ("evaluate",), False, paths)
+
+    by_name = {job.name: job for job in jobs}
+    month_args = ["--months", "1", "2", "3", "4"]
+    assert by_name[f"vinit_old_run_{HOLDOUT}"].command[-5:] == month_args
+    assert by_name[f"eval_old_run_{HOLDOUT}"].command[-5:] == month_args
+    assert "--months" not in by_name[f"vdiur_old_run_{HOLDOUT}"].command
+
+
+def test_deviating_init_fill_gets_its_own_store_and_no_evaluate(paths):
+    existing_run(paths, "old_run")  # trained with init_fill none
+    campaign = {"stages": ["infer", "evaluate"], "runs": ["old_run"], "evals": [HOLDOUT]}
+    campaign["infer"] = {"init_fill": "gated"}
+
+    jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+
+    names = [job.name for job in jobs]
+    infer = jobs[0]
+    assert infer.name == f"infer_old_run_{HOLDOUT}_gated"
+    assert infer.command[-1] == "init_fill=gated"
+    verify_init = jobs[1]
+    assert verify_init.name == f"vinit_old_run_{HOLDOUT}_gated"
+    assert verify_init.command[7:9] == ["--init_fill", "gated"]
+    assert not [name for name in names if name.startswith("eval_")]
+    assert len(skipped) == 1
+
+    campaign["infer"] = {"init_fill": "none"}  # the trained fill: the canonical store
+    jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+    assert skipped == [f"infer old_run on {HOLDOUT}: forecast.zarr exists"]
+    assert f"eval_old_run_{HOLDOUT}" in [job.name for job in jobs]

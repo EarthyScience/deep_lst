@@ -1,0 +1,6 @@
+# verif_diurnal: three aligned cubes and the slabs per lead, no climpred.
+sbatch:
+  partition: big
+  cpus-per-task: 4
+  mem: 200G
+  time: "03:00:00"

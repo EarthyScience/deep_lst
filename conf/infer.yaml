@@ -9,6 +9,7 @@ version: version_0
 
 # --- populated by the eval group (eval/*.yaml) ---
 eval_name: ???
+verification: null   # windows and memory of the verify passes; read by deep_lst/launch.py, not by the inference
 
 # --- optional inference flags ---
 best: true               # load best.ckpt instead of last.ckpt

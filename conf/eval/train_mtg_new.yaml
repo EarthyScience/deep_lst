@@ -6,3 +6,10 @@ splits:
     spatial: mtg_new
     temporal: test
     anchor: mtg
+
+# What deep_lst/launch.py verifies on this eval set: window sets or single windows of
+# deep_lst/evaluation/masks.py, and the memory of one verify pass.
+verification:
+  windows: [plain, kg]
+  memory: 500G
+  monthly_maps: true   # one more verify pass with the twelve month windows, for the month gifs

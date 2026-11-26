@@ -1,0 +1,6 @@
+# The v18 baseline from training to evaluation: on the spatial holdout and on the training
+# sites. Keys and stages: deep_lst/launch.py.
+#   python -m deep_lst.launch v18_baseline --dry-run
+stages: [train, infer, evaluate]
+runs: [v18_mlp_rollout_smoothl1_h24_full]
+evals: [eval_mtg_new_val, train_mtg_new]

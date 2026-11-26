@@ -1,4 +1,4 @@
-"""Shared helpers for inference scripts."""
+"""The config of a trained run as inference uses it: the saved config.yml with the eval set on top."""
 
 import copy
 

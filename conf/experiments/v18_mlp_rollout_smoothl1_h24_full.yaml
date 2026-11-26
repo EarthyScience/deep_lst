@@ -1,0 +1,16 @@
+# @package _global_
+# One training run. The file name is the run name, composed from the choices below:
+#   <_version>_<model>_<objective>_<loss>_<horizon>_<data>[_<tag>]
+# Train it alone:       python deep_lst/train.py +experiments=v18_mlp_rollout_smoothl1_h24_full
+# Train it on SLURM:    list it under runs: in a campaign (conf/campaign/), see deep_lst/launch.py
+defaults:
+  - override /model: mlp
+  - override /objective: rollout
+  - override /loss: smoothl1
+  - override /horizon: h24
+  - override /data: full
+
+_version: v18
+_spatial: mtg_new               # training selection
+_spatial_val: eval_mtg_new_val  # validation selection
+tag: null                       # for what the groups do not name, e.g. lb72 with window.lookback: 72

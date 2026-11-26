@@ -1,0 +1,422 @@
+"""Submit the stages of a campaign to SLURM.
+
+A campaign is one file conf/campaign/<name>.yaml. It says which stages run on which runs and
+on which eval sets:
+
+    stages: [train, infer, evaluate]   # any subset, in this order
+    runs: [<run>, ...]                 # run names (folders under experiments/)
+    evals: [<eval>, ...]               # eval sets (conf/eval/), for infer and evaluate
+    seeds: [42, 7, 23]                 # optional: replicates <run>_s<seed> of every run
+    slurm: {train: <profile>, infer: <profile>}   # optional, conf/slurm/
+    infer: {init_fill: gated}          # optional: inference with another init fill
+    evaluate: {months: [1, 2, 3, 4]}   # optional: month windows on top of the eval set's
+
+The stages:
+
+    train     deep_lst/train.py +experiments=<run>; the run needs its experiment file
+              conf/experiments/<run>.yaml
+    infer     deep_lst/infer.py, one job per run and eval set
+    evaluate  per run and eval set: the verify passes (verif_init, verif_pixel, verif_anom,
+              verif_diurnal), then deep_lst/evaluate.py
+
+chained with afterok: the inference waits for the training, the verify passes for the
+inference, evaluate for the verify passes. A stage whose output exists is skipped: the run
+folder (train), forecast.zarr (infer), tables/scores.csv (evaluate). Inference and evaluation
+need a trained run only, with or without an experiment file.
+
+    python -m deep_lst.launch <campaign> --dry-run
+    python -m deep_lst.launch <campaign>
+    python -m deep_lst.launch <campaign> --stages evaluate --overwrite
+
+--dry-run prints every sbatch line and the number of jobs, and submits nothing. Resources come
+from the profiles conf/slurm/<profile>.yaml (training: gpu_<model> unless the campaign names
+one; inference: gpu_infer); the windows and the memory of the verify passes from the
+verification block of conf/eval/<eval>.yaml. Run from the repository root.
+
+Jobs that read the same pixel selection share one preload cache. When that cache does not
+exist yet, launch one run first and the others once its cache is written.
+"""
+
+import argparse
+import shlex
+import subprocess
+from dataclasses import dataclass, field
+
+import yaml
+from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
+
+from deep_lst.evaluation.masks import MASKS, WINDOW_SETS
+from deep_lst.utils.config import RUN_NAME_GROUPS, experiment_name, migrate_config, validate_config
+from deep_lst.utils.io import CONF_DIR, ExperimentPaths
+
+REPO_ROOT = CONF_DIR.parent
+JOB_SCRIPT = "scripts/job.sh"
+LOG_DIR = "scripts/out"
+VERSION = "version_0"  # a launched run is the first version of its folder
+STAGES = ("train", "infer", "evaluate")
+CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "infer", "evaluate")
+INFER_PROFILE = "gpu_infer"
+# job name prefix -> module of the climpred verify passes, which share windows and memory
+VERIFY_PASSES = {"vinit": "verif_init", "vpix": "verif_pixel", "vanom": "verif_anom"}
+
+
+@dataclass
+class Job:
+    name: str  # SLURM job name, also the name of the log file in scripts/out
+    stage: str
+    profile: str  # conf/slurm/<profile>.yaml
+    command: list
+    after: list = field(default_factory=list)  # names of the jobs this one waits for
+    memory: str | None = None  # replaces the memory of the profile
+
+
+@dataclass
+class Run:
+    name: str  # folder under experiments/
+    experiment: str | None = None  # its experiment file; None for a run without one
+    overrides: list = field(default_factory=list)  # seed and tag of a replicate
+    config: dict | None = None  # the composed training config, with an experiment file
+    model: str | None = None  # the model option, with an experiment file
+
+
+def load_yaml(path):
+    with open(path) as handle:
+        return yaml.safe_load(handle)
+
+
+# --- campaign and experiment files ---
+
+
+def read_campaign(name):
+    path = CONF_DIR / "campaign" / f"{name}.yaml"
+    if not path.exists():
+        raise FileNotFoundError(f"no campaign file {path}")
+    campaign = load_yaml(path)
+    check_campaign(campaign, path)
+    return campaign
+
+
+def check_campaign(campaign, source="the campaign"):
+    unknown = [key for key in campaign if key not in CAMPAIGN_KEYS]
+    if unknown:
+        raise ValueError(f"{source}: unknown keys {unknown}; known are {list(CAMPAIGN_KEYS)}")
+    stages = campaign.get("stages", [])
+    if not stages or [stage for stage in stages if stage not in STAGES]:
+        raise ValueError(f"{source}: stages must be taken from {list(STAGES)}")
+    if not campaign.get("runs"):
+        raise ValueError(f"{source}: no runs")
+    needs_evals = "infer" in stages or "evaluate" in stages
+    if needs_evals and not campaign.get("evals"):
+        raise ValueError(f"{source}: infer and evaluate need evals")
+    for eval_name in campaign.get("evals", []):
+        if not (CONF_DIR / "eval" / f"{eval_name}.yaml").exists():
+            raise ValueError(f"{source}: no eval set conf/eval/{eval_name}.yaml")
+
+
+def experiment_path(name):
+    return CONF_DIR / "experiments" / f"{name}.yaml"
+
+
+def check_experiment_file(name):
+    """An experiment file names every group of the run name and the version itself, so that
+    no part of the name is taken from the defaults of conf/train.yaml."""
+    path = experiment_path(name)
+    experiment = load_yaml(path)
+    named_groups = []
+    for entry in experiment.get("defaults", []):
+        for key in entry:
+            named_groups.append(key.removeprefix("override /"))
+    missing = [group for group in RUN_NAME_GROUPS if group not in named_groups]
+    if "_version" not in experiment:
+        missing.append("_version")
+    if missing:
+        raise ValueError(f"{path} does not name {missing}")
+
+
+def compose_experiment(name, overrides=()):
+    """An experiment as the training composes it: the config, the run name, the model option."""
+    overrides = [f"+experiments={name}", *overrides]
+    with initialize_config_dir(config_dir=str(CONF_DIR), version_base="1.3"):
+        composed = compose(config_name="train", overrides=overrides)
+        with_hydra = compose(config_name="train", overrides=overrides, return_hydra_config=True)
+    choices = with_hydra.hydra.runtime.choices
+    config = OmegaConf.to_container(composed, resolve=True)
+    validate_config(config)
+    run_name = experiment_name(config, choices)
+    if config["tag"]:
+        run_name = f"{run_name}_{config['tag']}"
+    return config, run_name, choices["model"]
+
+
+def seed_overrides(config, seed):
+    """Overrides of a seed replicate: the seed, and a tag that carries it into the run name."""
+    if seed == config["seed"]:
+        return []
+    tag = f"s{seed}"
+    if config["tag"]:
+        tag = f"{config['tag']}_s{seed}"
+    return [f"seed={seed}", f"tag={tag}"]
+
+
+def campaign_runs(campaign):
+    """The runs of a campaign, seed replicates included."""
+    seeds = campaign.get("seeds")
+    runs = []
+    for name in campaign["runs"]:
+        if not experiment_path(name).exists():
+            if seeds:
+                raise ValueError(f"{name} has no experiment file: list its seed replicates by name")
+            runs.append(Run(name))
+            continue
+
+        check_experiment_file(name)
+        config, run_name, model = compose_experiment(name)
+        if run_name != name:
+            raise ValueError(
+                f"conf/experiments/{name}.yaml composes the run {run_name}: rename the file to "
+                f"{run_name}.yaml, or change its choices or its tag"
+            )
+        run_seeds = seeds
+        if run_seeds is None:
+            run_seeds = [config["seed"]]
+        for seed in run_seeds:
+            overrides = seed_overrides(config, seed)
+            replicate = name
+            if overrides:
+                replicate = compose_experiment(name, overrides)[1]
+            runs.append(Run(replicate, name, overrides, config, model))
+    return runs
+
+
+def trained_init_fill(run, paths):
+    """The init fill a run is trained with: from its experiment file, else from its saved config."""
+    if run.config is not None:
+        return run.config["objective"]["init_fill"]
+    saved = load_yaml(paths.experiment_dir(run.name) / VERSION / "config.yml")
+    return migrate_config(saved)["objective"]["init_fill"]
+
+
+def read_verification(eval_name):
+    """Verification block of an eval set, its window sets expanded to window names."""
+    path = CONF_DIR / "eval" / f"{eval_name}.yaml"
+    eval_config = load_yaml(path)
+    if "verification" not in eval_config:
+        raise ValueError(f"{path} has no verification block (windows, memory)")
+    block = eval_config["verification"]
+    windows = []
+    for entry in block["windows"]:
+        if entry in WINDOW_SETS:
+            windows.extend(WINDOW_SETS[entry])
+        elif entry in MASKS:
+            windows.append(entry)
+        else:
+            raise ValueError(f"{path}: {entry!r} is neither a window set nor a window")
+    return {
+        "windows": windows,
+        "memory": block["memory"],
+        "monthly_maps": block.get("monthly_maps", False),
+    }
+
+
+# --- the jobs of a campaign ---
+
+
+def evaluation_jobs(run_name, eval_name, infer_job, init_fill, months):
+    """The verify passes of one run on one eval set, and the evaluate job that waits for them.
+
+    init_fill: set for an inference whose init fill deviates from the trained one. The verify
+    passes then read forecast_<init_fill>.zarr; evaluate.py cannot do that yet and is left out.
+    """
+    verification = read_verification(eval_name)
+    after = []
+    if infer_job is not None:
+        after = [infer_job.name]
+    target = ["--experiment", run_name, "--eval_name", eval_name]
+    label = f"{run_name}_{eval_name}"
+    if init_fill is not None:
+        target += ["--init_fill", init_fill]
+        label = f"{label}_{init_fill}"
+    month_args = []
+    if months:
+        month_args = ["--months", *[str(month) for month in months]]
+
+    jobs = []
+    for prefix, module in VERIFY_PASSES.items():
+        command = ["python3", "-m", f"deep_lst.evaluation.{module}", *target]
+        command += ["--windows", *verification["windows"], *month_args]
+        jobs.append(Job(f"{prefix}_{label}", "evaluate", "verif", command, after, verification["memory"]))
+    command = ["python3", "-m", "deep_lst.evaluation.verif_diurnal", *target]
+    jobs.append(Job(f"vdiur_{label}", "evaluate", "verif_diurnal", command, after))
+    if verification["monthly_maps"]:
+        command = ["python3", "-m", "deep_lst.evaluation.verif_pixel", *target]
+        command += ["--windows", "all", "--monthly"]
+        jobs.append(Job(f"vpixm_{label}", "evaluate", "verif", command, after, verification["memory"]))
+
+    if init_fill is None:
+        verify_names = [job.name for job in jobs]
+        command = ["python3", "-m", "deep_lst.evaluate", *target, *month_args]
+        jobs.append(Job(f"eval_{label}", "evaluate", "evaluate", command, verify_names))
+    return jobs
+
+
+def plan_eval(run, eval_name, campaign, stages, overwrite, paths, train_job):
+    """Inference and evaluation jobs of one run on one eval set, and what is skipped."""
+    jobs = []
+    skipped = []
+    what = f"{run.name} on {eval_name}"
+    has_run = train_job is not None or paths.experiment_dir(run.name).exists()
+    if not has_run:
+        skipped.append(f"{what}: no trained run")
+        return jobs, skipped
+
+    # an init fill that deviates from the trained one gets its own forecast store
+    init_fill = campaign.get("infer", {}).get("init_fill")
+    if init_fill is not None and init_fill == trained_init_fill(run, paths):
+        init_fill = None
+    suffix = ""
+    if init_fill is not None:
+        suffix = f"_{init_fill}"
+        what = f"{what} with init_fill {init_fill}"
+    results_dir = paths.results_dir(run.name, VERSION, eval_name)
+    has_forecast = (results_dir / f"forecast{suffix}.zarr").exists()
+
+    infer_job = None
+    if "infer" in stages:
+        if has_forecast and not overwrite:
+            skipped.append(f"infer {what}: forecast{suffix}.zarr exists")
+        else:
+            command = ["srun", "python3", "deep_lst/infer.py", f"eval={eval_name}", f"experiment={run.name}"]
+            if init_fill is not None:
+                command.append(f"init_fill={init_fill}")
+            after = []
+            if train_job is not None:
+                after = [train_job.name]
+            profile = campaign.get("slurm", {}).get("infer", INFER_PROFILE)
+            infer_job = Job(f"infer_{run.name}_{eval_name}{suffix}", "infer", profile, command, after)
+            jobs.append(infer_job)
+
+    if "evaluate" in stages:
+        done_marker = results_dir / "tables" / "scores.csv"
+        if init_fill is not None:
+            done_marker = results_dir / f"verif{suffix}" / "by_init.nc"
+        if infer_job is None and not has_forecast:
+            skipped.append(f"evaluate {what}: no forecast{suffix}.zarr")
+        elif done_marker.exists() and not overwrite:
+            skipped.append(f"evaluate {what}: {done_marker.parent.name}/{done_marker.name} exists")
+        else:
+            months = campaign.get("evaluate", {}).get("months")
+            jobs.extend(evaluation_jobs(run.name, eval_name, infer_job, init_fill, months))
+            if init_fill is not None:
+                skipped.append(f"evaluate.py {what}: it does not read an init-fill variant yet")
+    return jobs, skipped
+
+
+def plan_campaign(campaign, stages, overwrite, paths):
+    """All jobs of a campaign, in the order of their submission, and what is skipped."""
+    check_campaign(campaign)
+    jobs = []
+    skipped = []
+    for run in campaign_runs(campaign):
+        train_job = None
+        if "train" in stages:
+            if run.experiment is None:
+                raise ValueError(f"{run.name} cannot be trained: no experiment file {experiment_path(run.name)}")
+            if paths.experiment_dir(run.name).exists():
+                skipped.append(f"train {run.name}: the run folder exists")
+            else:
+                command = ["srun", "python3", "deep_lst/train.py", f"+experiments={run.experiment}"]
+                command += run.overrides
+                profile = campaign.get("slurm", {}).get("train", f"gpu_{run.model}")
+                train_job = Job(f"train_{run.name}", "train", profile, command)
+                jobs.append(train_job)
+
+        if "infer" not in stages and "evaluate" not in stages:
+            continue
+        for eval_name in campaign["evals"]:
+            eval_jobs, eval_skipped = plan_eval(run, eval_name, campaign, stages, overwrite, paths, train_job)
+            jobs.extend(eval_jobs)
+            skipped.extend(eval_skipped)
+    return jobs, skipped
+
+
+# --- submission ---
+
+
+def sbatch_command(job, job_ids):
+    """The sbatch line of a job; job_ids maps the names of submitted jobs to their ids."""
+    profile = load_yaml(CONF_DIR / "slurm" / f"{job.profile}.yaml")
+    options = dict(profile["sbatch"])
+    if job.memory:
+        options["mem"] = job.memory
+
+    command = ["sbatch", "--parsable", f"--job-name={job.name}"]
+    command += [f"--output={LOG_DIR}/{job.name}.%j", f"--chdir={REPO_ROOT}"]
+    for option, value in options.items():
+        command.append(f"--{option}={value}")
+    if job.after:
+        ids = ":".join(job_ids[name] for name in job.after)
+        command += [f"--dependency=afterok:{ids}", "--kill-on-invalid-dep=yes"]
+    environment = profile.get("env", {})
+    if environment:
+        exports = ",".join(f"{key}={value}" for key, value in environment.items())
+        command.append(f"--export=ALL,{exports}")
+    command += [JOB_SCRIPT, *job.command]
+    return command
+
+
+def submit(jobs, dry_run):
+    job_ids = {}
+    if not dry_run:
+        (REPO_ROOT / LOG_DIR).mkdir(exist_ok=True)
+    for job in jobs:
+        command = sbatch_command(job, job_ids)
+        if dry_run:
+            job_ids[job.name] = f"<{job.name}>"
+            print(shlex.join(command))
+            continue
+        done = subprocess.run(command, cwd=REPO_ROOT, check=True, capture_output=True, text=True)
+        job_ids[job.name] = done.stdout.strip().split(";")[0]
+        print(f"job {job_ids[job.name]}: {job.name}")
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Submit the stages of a campaign to SLURM.")
+    parser.add_argument("campaign", help="Name of conf/campaign/<name>.yaml.")
+    parser.add_argument(
+        "--stages",
+        nargs="+",
+        choices=STAGES,
+        default=None,
+        help="Restrict this launch to some of the campaign's stages.",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Submit inference and evaluation also where their output exists. Training is never repeated.",
+    )
+    parser.add_argument("--dry-run", action="store_true", help="Print the sbatch lines, submit nothing.")
+    args = parser.parse_args()
+
+    campaign = read_campaign(args.campaign)
+    stages = campaign["stages"]
+    if args.stages is not None:
+        outside = [stage for stage in args.stages if stage not in stages]
+        if outside:
+            parser.error(f"the campaign {args.campaign} has no stages {outside}")
+        stages = args.stages
+
+    jobs, skipped = plan_campaign(campaign, stages, args.overwrite, ExperimentPaths())
+    for line in skipped:
+        print(f"skip {line}")
+    submit(jobs, args.dry_run)
+    counts = []
+    for stage in STAGES:
+        count = len([job for job in jobs if job.stage == stage])
+        counts.append(f"{count} {stage}")
+    verb = "would submit" if args.dry_run else "submitted"
+    print(f"{verb} {len(jobs)} jobs: {', '.join(counts)}")
+
+
+if __name__ == "__main__":
+    main()

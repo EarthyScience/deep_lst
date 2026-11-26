@@ -1,5 +1,5 @@
 """Tests for the config helpers around the composition (deep_lst/utils/config.py, io.py,
-utils/inference.py).
+inference/run_config.py).
 
 Covered:
   validate_config
@@ -27,10 +27,10 @@ import zarr
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
+from deep_lst.inference.run_config import load_run_config
 from deep_lst.lit_module import LitModelModule
 from deep_lst.losses import RolloutLoss
 from deep_lst.utils.config import split_views, validate_config
-from deep_lst.utils.inference import load_run_config
 from deep_lst.utils.io import ExperimentPaths, check_stats_transform
 
 CONF_DIR = Path(__file__).resolve().parents[1] / "conf"

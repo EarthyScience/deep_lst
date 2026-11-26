@@ -1,0 +1,6 @@
+# The climpred verify passes (verif_init, verif_pixel, verif_anom). The memory comes from the
+# verification block of the eval set (conf/eval/<name>.yaml).
+sbatch:
+  partition: big
+  cpus-per-task: 4
+  time: "06:00:00"

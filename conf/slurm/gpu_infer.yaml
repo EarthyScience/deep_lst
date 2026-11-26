@@ -1,0 +1,13 @@
+# Inference on one GPU.
+sbatch:
+  partition: gpu
+  gres: gpu:1
+  nodes: 1
+  cpus-per-task: 32
+  mem: 256G
+  time: "08:00:00"
+env:
+  OMP_NUM_THREADS: 1
+  MKL_NUM_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+  NUMEXPR_NUM_THREADS: 1

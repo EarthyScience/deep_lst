@@ -23,10 +23,10 @@ Launcher: scripts/sensitivity/run_sensitivity.sh (CPU partition). Figures: plot_
 import hydra
 from omegaconf import DictConfig
 
+from deep_lst.inference.run_config import load_run_config
 from deep_lst.sensitivity.forecast import PerturbedInference, sensitivity_dir, stored_inputs
 from deep_lst.sensitivity.scores import collect
 from deep_lst.utils import ExperimentPaths
-from deep_lst.utils.inference import load_run_config
 
 
 @hydra.main(config_path="../../conf", config_name="sensitivity", version_base="1.3")

@@ -13,7 +13,7 @@ scripts/out
 scripts/bin
 scripts/resubmit
 
-experiments/
+/experiments/
 experiments_archived/
 notebooks/
 

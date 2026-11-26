@@ -1,0 +1,6 @@
+# deep_lst/evaluate.py: loads the forecast store for the site figures.
+sbatch:
+  partition: big
+  cpus-per-task: 2
+  mem: 96G
+  time: "02:00:00"

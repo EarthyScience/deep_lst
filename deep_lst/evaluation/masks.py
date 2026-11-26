@@ -248,3 +248,24 @@ MONTHLY_WINDOWS = [f"m{month:02d}" for month in range(1, 13)]
 for name, month in zip(MONTHLY_WINDOWS, range(1, 13)):
     MASKS[name] = month_mask((month,))
     WINDOW_LABELS[name] = calendar.month_name[month]
+
+
+def _with_day_and_night(names):
+    windows = []
+    for name in names:
+        windows.extend([name, f"{name}_day", f"{name}_night"])
+    return windows
+
+
+# Named window sets: what the verification block of conf/eval/<name>.yaml lists and
+# deep_lst/launch.py passes to the verify passes as --windows.
+#   plain  the total and the two solar peaks
+#   kg     the Koeppen-Geiger regimes, each also by day and night
+#   fvc    deciles of the annual-mean vegetation cover, each also by day and night
+#   green  deciles of the vegetation state at init, each also by day and night
+WINDOW_SETS = {
+    "plain": ["all", "day", "night"],
+    "kg": _with_day_and_night(KG_GROUPS),
+    "fvc": _with_day_and_night(FVC_GROUPS),
+    "green": _with_day_and_night(GREEN_BINS),
+}
