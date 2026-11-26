@@ -91,7 +91,7 @@ Check these locations in a new clone:
    Set `preload_cache_root` explicitly or use `DEEP_LST_CACHE_ROOT` to choose another cache.
    See `docs/CONFIGURATION.md` for precedence and examples.
 2. The launcher of the pipeline (`deep_lst/launch.py`, section 5) needs no path. The other
-   SLURM launchers under `scripts/` (assets, sensitivity, exploration) hard-code the path of the
+   SLURM launchers under `scripts/` (assets, exploration) hard-code the path of the
    maintainer's clone, most of them as `WORKDIR=` near the top; replace it with the path of your
    clone.
 
@@ -243,10 +243,10 @@ are physical reference forecasts per evaluation set, extracted by
 ## 5. Running the pipeline
 
 The stages are: statistics (once per training selection) -> training -> inference on an
-evaluation set -> verification and evaluation. All entry points are Python scripts taking
-Hydra overrides or arguments, run from the repository root inside the deep_lst venv. On the
-cluster, training, inference and evaluation run as SLURM jobs that `deep_lst/launch.py`
-submits from one file per experiment, `conf/experiments/<run>.yaml`. The file holds what is
+evaluation set -> verification and evaluation -> analyses of the run (optional, section 5.8).
+All entry points are Python scripts taking Hydra overrides or arguments, run from the
+repository root inside the deep_lst venv. On the cluster, training, inference, evaluation and
+the analyses run as SLURM jobs that `deep_lst/launch.py` submits from one file per experiment, `conf/experiments/<run>.yaml`. The file holds what is
 specific to the experiment, in the order of the pipeline
 (`conf/experiments/v18_mlp_rollout_smoothl1_h24_full.yaml` is an example):
 
@@ -287,7 +287,7 @@ The jobs are chained with `afterok`: the inference waits for the training, the v
 for the inference, the evaluation for the verification. A stage whose output exists is
 skipped, so an experiment can be launched again to fill gaps, for example after adding an
 evaluation set. `--stages <stage> ...` restricts a launch to some of the stages; `--overwrite`
-repeats inference and evaluation whose output exists (a training is never repeated).
+repeats inference, evaluation and analyses whose output exists (a training is never repeated).
 
 Optional keys of the launch block:
 
@@ -297,6 +297,7 @@ Optional keys of the launch block:
 | `slurm: {train: <profile>, infer: <profile>}` | profiles other than the defaults (`gpu_<model>` for the training, `gpu_infer` for the inference) |
 | `infer: {init_fill: <value>}` | inference with an init fill other than the trained one (section 5.7) |
 | `evaluate: {months: [1, 2, 3, 4]}` | verification windows for these months, on top of the windows of the evaluation set |
+| `analyses: [<analysis>]` | with the stage `analyse`: analyses of the run (section 5.8) |
 
 The resources of every kind of job are a profile, `conf/slurm/<profile>.yaml`: `sbatch` options
 and thread settings. Every job runs through `scripts/job.sh`, which activates the venv of the
@@ -309,9 +310,10 @@ without an experiment file, or on several runs at once. It has the keys of a lau
 the runs, and is launched by its name in the same way:
 
 ```yaml
-stages: [infer, evaluate]
+stages: [infer, evaluate, analyse]
 runs: [<run>, <run>]
 evals: [<eval>]
+analyses: [<analysis>]
 ```
 
 ### 5.1 Weights & Biases
@@ -439,6 +441,21 @@ climatology and persistence, tables and figures into
 `kg_tropical`, `kg_temperate` give per-climate-class skill, which is what relates model
 performance to the composition of the training set.
 
+Gaps in the observations are treated in one of two ways, by the kind of quantity
+(`deep_lst/evaluation/masks.py`):
+
+- Scores in a window (`day`, `night`, a regime) pool the hourly samples of the window. A day
+  counts with the hours it has; there is no minimum number of hours.
+- A daily value of a window, the mean of a pixel's hourly values in the window on one day,
+  needs `MIN_WINDOW_HOURS` (3) valid hours. It is formed by one function,
+  `window_daily_mean`, for the drought index (section 5.8) and for the reference spreads in
+  the climatology file it is standardized with. The baselines write the rule into that file,
+  and the drought index refuses a file written under another rule: rerun
+  `scripts/assets/run_baselines.py` for the region after changing it.
+
+The diurnal amplitude of a forecast day has its own rule (`MIN_OBSERVED_HOURS` in
+`deep_lst/evaluation/stats.py`).
+
 ---
 
 ### 5.7 Diagnostic regression, the joint head and init fill
@@ -476,3 +493,46 @@ NaN without filling) and a boolean `LST_init_filled` per init and pixel. The eva
 so scores are unchanged, and older stores remain readable. Compare filling runs to observation-
 anchored runs in the `init_obs` window (`--windows all init_obs init_gap init_filled`), and read the
 dependence on the gap length from the `gap_*` windows (tables `scores_gap`, `skill_gap`).
+
+---
+
+### 5.8 Analyses of a trained run
+
+An analysis asks a question of a run that exists and needs its own inference settings for it:
+longer rollouts, other forecast starts, perturbed inputs. It uses the run's checkpoint and
+writes everything it produces into the run's folder:
+
+```
+experiments/<run>/<version>/results/analyses/<analysis>/<eval>/
+```
+
+An analysis is a package under `deep_lst/analyses/` and an option of the same name in
+`conf/analyses/`, which holds the study: the evaluation set it runs on and its settings
+(`docs/CONFIGURATION.md`, section 6). It consists of steps; one step is run with
+`analyses=<analysis> step=<step>`, for example
+
+```
+python deep_lst/analyse.py analyses=drought experiment=<run> step=index
+```
+
+On the cluster the steps are the stage `analyse`: name the analyses under `analyses:` in the
+launch block of an experiment or in a campaign. The launcher submits one job per step, each
+behind the one before it and the first behind the inference on the evaluation set of the
+analysis. That set has to be listed under `evals:` unless the run's forecast on it exists. A
+step whose output exists is skipped. `conf/campaign/drought_zambia.yaml` is an example.
+
+| Analysis | Steps | What it gives |
+|---|---|---|
+| `sensitivity` | `forecast`, `figures` | per input of the model, the increase of the forecast error when the days of that input are shuffled: one perturbed forecast store per input, `scores.nc`, `summary.csv` and the relevance figures |
+| `drought` | `forecast`, `index`, `figures` | on a dense region and for the months of a study, the standardized daytime LST anomaly of the observations and of the forecasts: at fixed leads from the standard inference, and from one long rollout per seasonal init (`forecast_seasonal.zarr`). Product `index.nc`, figures in `plots/`. |
+
+The step `figures` reads the products only and can be repeated on the login node. Scores for
+the months of a study come from the evaluation, not from the analysis: set
+`evaluate: {months: [...]}` next to the analysis.
+
+Figures and tables over several runs, for example seeds, are not launched; for the sensitivity:
+
+```
+python -m deep_lst.analyses.sensitivity.figures --experiment <run> <run> --eval_name <eval>
+python -m deep_lst.analyses.sensitivity.summarise_runs --experiments <run> <run> --eval_name <eval> --out <file>.csv
+```

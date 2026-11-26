@@ -157,6 +157,11 @@ class ExperimentPaths:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def analysis_dir(self, experiment: str, version: str, analysis: str, eval_name: str) -> Path:
+        """Folder of one analysis of a run on one eval set (deep_lst/analyses/<analysis>): its own
+        forecast stores, products and figures. Not created here."""
+        return self.experiment_root / experiment / version / "results" / "analyses" / analysis / eval_name
+
     def verification_dir(self, experiment: str, version: str, eval_name: str, kind: str) -> Path:
         """Climpred-verification artifacts next to the forecast store.
         kind: verif (raw mse+counts from the slurm scripts) | scores (derived ncs) | tables."""

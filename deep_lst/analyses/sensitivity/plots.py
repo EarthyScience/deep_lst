@@ -1,7 +1,7 @@
 """Figures of the input sensitivity of a trained run.
 
-Input: experiments/<experiment>/<version>/results/<eval>/sensitivity/permute_days_<block>/summary.csv,
-written by deep_lst.sensitivity.scores: the pooled RMSE of the run's own forecast and of the
+Input: experiments/<experiment>/<version>/results/analyses/sensitivity/<eval>/permute_days_<block>/summary.csv,
+written by deep_lst.analyses.sensitivity.scores: the pooled RMSE of the run's own forecast and of the
 forecast with one input's days permuted, per variable, window and forecast day. The figures
 show the increase of that RMSE, in Kelvin (metric "kelvin", the default) or in percent of the
 unperturbed RMSE (metric "percent"); in the window "amplitude" the RMSE is the RMS diurnal
@@ -15,7 +15,7 @@ amplitude error. Several experiments (e.g. seeds) are averaged.
     relevance_leads_<block>_<eval>.pdf  RMSE increase per forecast day as a heatmap, every row
                                         coloured on its own range
 
-CLI: scripts/sensitivity/plot_sensitivity.py, launcher scripts/sensitivity/plot_sensitivity.sh.
+Drawn by figures.py: the step `figures` of the analysis for one run, its command line for several.
 """
 
 import matplotlib.pyplot as plt

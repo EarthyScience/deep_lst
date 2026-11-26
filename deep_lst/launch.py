@@ -1,4 +1,4 @@
-"""Submit the training, inference and evaluation of an experiment to SLURM.
+"""Submit the training, inference, evaluation and analyses of an experiment to SLURM.
 
 An experiment is one file conf/experiments/<run>.yaml: a training run, named by its choices,
 and a launch block that says what is done with it:
@@ -10,6 +10,7 @@ and a launch block that says what is done with it:
       slurm: {train: <profile>, infer: <profile>}   # optional, conf/slurm/
       infer: {init_fill: gated}          # optional: inference with another init fill
       evaluate: {months: [1, 2, 3, 4]}   # optional: month windows on top of the eval set's
+      analyses: [<analysis>, ...]        # analyses (conf/analyses/), for analyse
 
     python -m deep_lst.launch <run> --dry-run
     python -m deep_lst.launch <run>
@@ -21,31 +22,37 @@ The stages:
     infer     deep_lst/infer.py, one job per eval set
     evaluate  per eval set: the verify passes (verif_init, verif_pixel, verif_anom,
               verif_diurnal), then deep_lst/evaluate.py
+    analyse   per analysis: deep_lst/analyse.py, one job per step of the analysis
+              (deep_lst/analyses/<analysis>), on the eval set the analysis names
 
 chained with afterok: the inference waits for the training, the verify passes for the
-inference, evaluate for the verify passes. A stage whose output exists is skipped: the run
-folder (train), forecast.zarr (infer), tables/scores.csv (evaluate). --dry-run prints every
-sbatch line and the number of jobs, and submits nothing.
+inference, evaluate for the verify passes; the steps of an analysis wait for the inference on
+its eval set and for each other. A stage whose output exists is skipped: the run folder
+(train), forecast.zarr (infer), tables/scores.csv (evaluate), the output of a step (analyse).
+--dry-run prints every sbatch line and the number of jobs, and submits nothing.
 
 A campaign, conf/campaign/<name>.yaml, is for stages on runs that exist already, with or
 without an experiment file, or on several runs at once. It has the keys of a launch block and
 the runs:
 
-    stages: [infer, evaluate]
+    stages: [infer, evaluate, analyse]
     runs: [<run>, ...]                 # run names (folders under experiments/)
     evals: [<eval>, ...]
+    analyses: [<analysis>, ...]
 
     python -m deep_lst.launch <name> --dry-run
 
 Resources come from the profiles conf/slurm/<profile>.yaml (training: gpu_<model> unless
-another is named; inference: gpu_infer); the windows and the memory of the verify passes from
-the verification block of conf/eval/<eval>.yaml. Run from the repository root.
+another is named; inference: gpu_infer; a step of an analysis: the profile its package names);
+the windows and the memory of the verify passes from the verification block of
+conf/eval/<eval>.yaml. Run from the repository root.
 
 Jobs that read the same pixel selection share one preload cache. When that cache does not
 exist yet, launch one run first and the others once its cache is written.
 """
 
 import argparse
+import importlib
 import shlex
 import subprocess
 from dataclasses import dataclass, field
@@ -62,8 +69,8 @@ REPO_ROOT = CONF_DIR.parent
 JOB_SCRIPT = "scripts/job.sh"
 LOG_DIR = "scripts/out"
 VERSION = "version_0"  # a launched run is the first version of its folder
-STAGES = ("train", "infer", "evaluate")
-CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "infer", "evaluate")
+STAGES = ("train", "infer", "evaluate", "analyse")
+CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "infer", "evaluate", "analyses")
 INFER_PROFILE = "gpu_infer"
 # job name prefix -> module of the climpred verify passes, which share windows and memory
 VERIFY_PASSES = {"vinit": "verif_init", "vpix": "verif_pixel", "vanom": "verif_anom"}
@@ -139,6 +146,11 @@ def check_campaign(campaign, source="the campaign"):
     for eval_name in campaign.get("evals", []):
         if not (CONF_DIR / "eval" / f"{eval_name}.yaml").exists():
             raise ValueError(f"{source}: no eval set conf/eval/{eval_name}.yaml")
+    if "analyse" in stages and not campaign.get("analyses"):
+        raise ValueError(f"{source}: analyse needs analyses")
+    for analysis in campaign.get("analyses", []):
+        if not (CONF_DIR / "analyses" / f"{analysis}.yaml").exists():
+            raise ValueError(f"{source}: no analysis conf/analyses/{analysis}.yaml")
 
 
 def experiment_path(name):
@@ -339,6 +351,55 @@ def plan_eval(run, eval_name, campaign, stages, overwrite, paths, train_job):
     return jobs, skipped
 
 
+def compose_analysis(name, run_name):
+    """The config of an analysis as deep_lst/analyse.py composes it for a run."""
+    overrides = [f"analyses={name}", f"experiment={run_name}", "step=none"]
+    with initialize_config_dir(config_dir=str(CONF_DIR), version_base="1.3"):
+        composed = compose(config_name="analyse", overrides=overrides)
+    return OmegaConf.to_container(composed, resolve=True)
+
+
+def plan_analysis(run, name, overwrite, paths, planned):
+    """The jobs of one analysis of one run, a job per step, and what is skipped.
+
+    planned: names of the jobs this launch submits before. The first step waits for the
+    inference on the eval set of the analysis when that is among them, every other step for
+    the step before it. The steps, their profiles and their outputs come from the package
+    of the analysis (deep_lst/analyses/<name>).
+    """
+    package = importlib.import_module(f"deep_lst.analyses.{name}")
+    config = compose_analysis(name, run.name)
+    eval_name = config["eval_name"]
+    what = f"analyse {name} of {run.name} on {eval_name}"
+
+    has_run = f"train_{run.name}" in planned or paths.experiment_dir(run.name).exists()
+    if not has_run:
+        return [], [f"{what}: no trained run"]
+    infer_name = f"infer_{run.name}_{eval_name}"
+    has_forecast = (paths.results_dir(run.name, VERSION, eval_name) / "forecast.zarr").exists()
+    if infer_name not in planned and not has_forecast:
+        return [], [f"{what}: no forecast.zarr"]
+
+    folder = paths.analysis_dir(run.name, VERSION, name, eval_name)
+    outputs = package.step_outputs(folder, config[name], eval_name)
+    jobs = []
+    skipped = []
+    after = []
+    if infer_name in planned:
+        after = [infer_name]
+    for step, profile in package.STEPS.items():
+        step_done = all(path.exists() for path in outputs[step])
+        if step_done and not overwrite:
+            skipped.append(f"{what}, step {step}: {outputs[step][-1].name} exists")
+            continue
+        command = ["srun", "python3", "deep_lst/analyse.py"]
+        command += [f"analyses={name}", f"experiment={run.name}", f"step={step}"]
+        job = Job(f"{name}_{step}_{run.name}_{eval_name}", "analyse", profile, command, after)
+        jobs.append(job)
+        after = [job.name]
+    return jobs, skipped
+
+
 def plan_campaign(campaign, stages, overwrite, paths):
     """All jobs of a campaign, in the order of their submission, and what is skipped."""
     check_campaign(campaign)
@@ -358,12 +419,18 @@ def plan_campaign(campaign, stages, overwrite, paths):
                 train_job = Job(f"train_{run.name}", "train", profile, command)
                 jobs.append(train_job)
 
-        if "infer" not in stages and "evaluate" not in stages:
-            continue
-        for eval_name in campaign["evals"]:
-            eval_jobs, eval_skipped = plan_eval(run, eval_name, campaign, stages, overwrite, paths, train_job)
-            jobs.extend(eval_jobs)
-            skipped.extend(eval_skipped)
+        if "infer" in stages or "evaluate" in stages:
+            for eval_name in campaign["evals"]:
+                eval_jobs, eval_skipped = plan_eval(run, eval_name, campaign, stages, overwrite, paths, train_job)
+                jobs.extend(eval_jobs)
+                skipped.extend(eval_skipped)
+
+        if "analyse" in stages:
+            for analysis in campaign["analyses"]:
+                planned = [job.name for job in jobs]
+                analysis_jobs, analysis_skipped = plan_analysis(run, analysis, overwrite, paths, planned)
+                jobs.extend(analysis_jobs)
+                skipped.extend(analysis_skipped)
     return jobs, skipped
 
 
@@ -420,7 +487,7 @@ def main():
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Submit inference and evaluation also where their output exists. Training is never repeated.",
+        help="Submit inference, evaluation and analyses also where their output exists. Training is never repeated.",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print the sbatch lines, submit nothing.")
     args = parser.parse_args()

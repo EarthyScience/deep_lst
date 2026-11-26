@@ -19,7 +19,7 @@ One root file per entry point:
 | `conf/train.yaml` | `deep_lst/train.py` | the groups `sources`, `model`, `objective`, `loss`, `optim`, `horizon`, `data` |
 | `conf/finetune.yaml` | `deep_lst/finetune.py` | all of `conf/train.yaml`, plus its own keys |
 | `conf/infer.yaml` | `deep_lst/infer.py` | the group `eval` |
-| `conf/sensitivity.yaml` | `scripts/sensitivity/run_sensitivity.py` | all of `conf/infer.yaml`, plus `sensitivity` |
+| `conf/analyse.yaml` | `deep_lst/analyse.py` | all of `conf/infer.yaml`, plus the group `analyses` |
 | `conf/statistics.yaml` | `scripts/assets/compute_statistics.py` | the group `sources` |
 
 A group is a directory under `conf/`; an option is one file in it. Each group writes one
@@ -35,6 +35,7 @@ section of the config and nothing else:
 | `horizon` | `window` (the key `horizon`) | `h24` | `h4`, `h8`, `h12`, `h24`, `h48`, `h72`, `h120` |
 | `data` | `features` (one option also `modality_ids`) | `full` | section 3.2 |
 | `eval` | `splits.test` and `eval_name` | `gobabeb` | section 5.1 |
+| `analyses` | the section named like the option; it also chooses the option of `eval` | required | section 6 |
 
 On the command line, `group=option` picks a file and `key=value` overrides one value, with dots
 for nested keys:
@@ -49,7 +50,7 @@ anything, and `--help` lists the options of every group. Every run saves its com
 `config.yml` in its run directory; that file, not `conf/`, is the record of what a run did.
 
 The SLURM launcher `deep_lst/launch.py` reads `conf/experiments/` (one file per experiment, a
-Hydra group as well) and `conf/slurm/`. They are described in section 8.
+Hydra group as well), `conf/campaign/` and `conf/slurm/`. They are described in section 8.
 
 Every root file ends with a `hydra:` block that keeps Hydra from changing the working directory,
 from writing its own output directory and from logging below warning level. It is not meant to
@@ -62,7 +63,7 @@ be edited.
 ### Data and cache paths
 
 `conf/paths.yaml` is the shared file for the data and preload-cache locations. Training,
-fine-tuning, inference, sensitivity, statistics and baseline generation read it from the
+fine-tuning, inference, the analyses, statistics and baseline generation read it from the
 current checkout. `product_root` is the common directory of the stores; every store is read
 from `<product_root>/<store name>.zarr`. Add an entry to `store_roots` for a store that lives
 elsewhere:
@@ -437,7 +438,6 @@ index file under `assets/spatial/`, the `temporal` name its file under `assets/t
 | `train_mtg` | `mtg` | `mtg` | `test` |
 | `antananarivo`, `bouamir`, `dahra`, `gobabeb`, `johannesburg`, `passage`, `sahel_niger`, `west_africa`, `yangambi` | `eval_<option>` | `seviri` | `test` |
 | `zambia` | `eval_zambia_drought` | `seviri` | `test` |
-| `zambia_drought_seasonal` | `eval_zambia_drought` | `seviri` | `test_zambia_seasonal`, with `init_hours: [0]` |
 
 `test` is the test year 2024 (8760 hours from 1 January). The options with `anchor: mtg` are site selections (holdouts, or
 the training sites over the test year); those with `anchor: seviri` are dense regions.
@@ -453,19 +453,63 @@ evaluates a run on the set; an option without the block cannot be evaluated thro
 
 ---
 
-## 6. `conf/sensitivity.yaml`
+## 6. `conf/analyse.yaml` and the group `analyses`
+
+An analysis acts on a run that exists: it uses the run's checkpoint, with its own inference
+settings where it needs them, and writes its forecast stores, products and figures to
+`experiments/<run>/<version>/results/analyses/<analysis>/<eval>/`. `conf/analyse.yaml` contains
+all of `conf/infer.yaml`, plus:
+
+| Key | Default | Meaning |
+|---|---|---|
+| `analyses` (group) | required | the analysis: an option of `conf/analyses/`, with the package of the same name under `deep_lst/analyses/` |
+| `step` | required | the step of the analysis to run. The steps of an analysis are listed in its package; the launcher submits one job per step (section 8). |
+
+```
+python deep_lst/analyse.py analyses=drought experiment=<run> step=index
+```
+
+An option holds the study: it chooses the evaluation set (the option of `eval` the analysis
+runs on, to be replaced with `eval=<eval>` on the command line), may change keys of
+`conf/infer.yaml`, and writes the section named like itself. The resolved config of the last
+step that ran is saved in the folder of the analysis as `config.yml`.
+
+### 6.1 `sensitivity`
 
 Measures how much a trained run depends on each of its inputs: one input at a time is
-perturbed, the forecast is repeated and compared with the unperturbed one. It contains all of
-`conf/infer.yaml`, plus:
+perturbed, the forecast is repeated and compared with the unperturbed one. Steps: `forecast`
+(the perturbed forecasts and their scores), `figures`. The option runs on `eval_mtg_new_val`
+with forecasts started at 00 UTC only (`splits.test.init_hours: [0]`) and 12 loader workers.
 
 | Key | Default | Meaning |
 |---|---|---|
 | `sensitivity.method` | `permute_days` | the perturbation: whole days of the input are shuffled, per pixel |
-| `sensitivity.block` | `month` | `month`: days are shuffled within their calendar month, which keeps the seasonal cycle and destroys the day-to-day anomalies. `all`: days are shuffled over the whole record, which destroys the seasonal cycle as well. |
+| `sensitivity.blocks` | `[month, all]` | one set of perturbed forecasts per block. `month`: days are shuffled within their calendar month, which keeps the seasonal cycle and destroys the day-to-day anomalies. `all`: days are shuffled over the whole record, which destroys the seasonal cycle as well. |
 | `sensitivity.variables` | `null` | inputs to perturb, as `["<modality>.<variable>", ...]`. `null` = every input that is read from a store and varies in time. |
 | `sensitivity.seed` | `0` | random seed of the shuffle |
 | `sensitivity.score` | `true` | score the perturbed forecasts against the run's own forecast after writing them |
+
+### 6.2 `drought`
+
+The standardized daytime LST anomaly of the observations and of the forecasts over the months
+of a study, on a dense region (`deep_lst/analyses/drought/sti.py` defines the index). Steps:
+`forecast` (one long rollout per seasonal init), `index` (the product `index.nc`), `figures`.
+The option runs on `zambia`. The region needs its baselines written by
+`scripts/assets/run_baselines.py` with `--force_sparse`: the smoothed climatology file holds
+the climatology and the reference spreads the index is standardized with. Index and spreads
+form their daily values under the same rule (`docs/RUNBOOK.md`, section 5.6).
+
+| Key | Default | Meaning |
+|---|---|---|
+| `drought.months` | `[1, 2, 3, 4]` | months of the study, in the test year of the climatology file of the region |
+| `drought.lead_hours` | `[26, 72, 228]` | leads at which the forecasts of the standard inference are compared with the observations |
+| `drought.lead_half_width` | `6` | a forecast at a lead is the mean over the daytime hours within this many hours of it |
+| `drought.map_dekad` | `2` | dekad of every month the maps show: `1` (days 1 to 10), `2` (11 to 20) or `3` (21 to the end) |
+| `drought.events` | two dates | dates marked in the figure of the area means per init and lead; `[]` for none |
+| `drought.seasonal.temporal` | `test_zambia_seasonal` | forecast starts of the seasonal rollouts (name of a temporal index file) |
+| `drought.seasonal.init_hours` | `[0]` | UTC hours of those starts |
+| `drought.seasonal.horizon` | `2880` | length of a seasonal rollout in hours |
+| `drought.seasonal.batch_size` | `2048` | samples per batch of the seasonal rollout |
 
 ---
 
@@ -509,13 +553,14 @@ The group is called `experiments` because `experiment` is a key of `conf/infer.y
 
 | Key of `launch` | Default | Meaning |
 |---|---|---|
-| `stages` | required | any of `train`, `infer`, `evaluate` |
+| `stages` | required | any of `train`, `infer`, `evaluate`, `analyse` |
 | `evals` | required with `infer` or `evaluate` | options of the group `eval` (section 5.1) |
 | `seeds` | the seed of the run | the run once per seed. A seed other than the run's own gives the replicate `<run>_s<seed>`. |
 | `slurm.train` | `gpu_<model>` | profile of the training jobs |
 | `slurm.infer` | `gpu_infer` | profile of the inference jobs |
 | `infer.init_fill` | as trained | `init_fill` of the inference (section 5). A value that differs from the trained one gets its own forecast store and verification; `deep_lst/evaluate.py` is not run for it. |
 | `evaluate.months` | none | months (1 to 12) passed to the verify passes and to `deep_lst/evaluate.py` as `--months` |
+| `analyses` | required with `analyse` | options of the group `analyses` (section 6). An analysis runs on the evaluation set its option names; that set needs the run's forecast, so list it under `evals` unless the forecast exists. |
 
 ### 8.2 Campaigns
 
@@ -524,7 +569,7 @@ several runs at once. Plain yaml, not a Hydra group. It has the keys of a launch
 
 | Key | Default | Meaning |
 |---|---|---|
-| `runs` | required | run names. The stage `train` needs the experiment file of each; `infer` and `evaluate` need the trained run only. With `seeds`, every run needs its experiment file. |
+| `runs` | required | run names. The stage `train` needs the experiment file of each; `infer`, `evaluate` and `analyse` need the trained run only. With `seeds`, every run needs its experiment file. |
 
 ### 8.3 `conf/slurm/`
 
@@ -532,7 +577,8 @@ One file per kind of job. `sbatch` holds `sbatch` options by their long names (`
 `gres`, `cpus-per-task`, `mem`, `time`, ...), `env` the environment variables set for the job
 (thread counts). `gpu_mlp` and `gpu_transformer` are the training profiles, `gpu_infer` and
 `cpu_infer` the inference profiles; `verif`, `verif_diurnal` and `evaluate` belong to the
-verify passes and `deep_lst/evaluate.py`. `verif` has no memory of its own: it comes from
+verify passes and `deep_lst/evaluate.py`; `analyse` is for the steps of an analysis that run
+no model (the profile of every step is named in the package of the analysis). `verif` has no memory of its own: it comes from
 `verification.memory` of the evaluation set.
 
 ---

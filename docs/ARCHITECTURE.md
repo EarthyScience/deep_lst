@@ -101,7 +101,7 @@ hours belong to which split is defined by the temporal index files, not by dates
 
 `config_version: 3` in `conf/train.yaml` marks the layout above and is written into every
 `config.yml`. A saved `config.yml` of an earlier version is never rewritten. Inference,
-finetuning, the sensitivity runs and `scripts/assets/hydro_init_state.py` pass it through
+finetuning, the analyses and `scripts/assets/hydro_init_state.py` pass it through
 `deep_lst.utils.config.migrate_config` when they load it, which lifts it step by step.
 
 **Version 2 to 3: the stores.** Up to version 2 a modality named one `.eozarr` store, read

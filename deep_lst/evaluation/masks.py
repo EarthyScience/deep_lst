@@ -1,5 +1,7 @@
 import calendar
+import warnings
 
+import numpy as np
 import xarray as xr
 
 KG_GROUPS = {
@@ -70,11 +72,36 @@ WINDOW_LABELS.update({f"fvc_d{fvc_class}": f"FVC class {fvc_class}" for fvc_clas
 
 DAY_HOURS = (10, 15)
 NIGHT_HOURS = (22, 3)
+# Two kinds of quantity are computed inside these windows, and they treat gaps differently:
+#   - scores (RMSE, bias, skill, ACC) pool the hourly samples of a window and weight a day by
+#     the hours it has. No minimum: a partly observed day changes its weight, not a value.
+#   - a DAILY VALUE of a window, the mean of a pixel's hourly values in the window on one day
+#     (the drought index and its reference spread), is its own unit of analysis. It needs
+#     MIN_WINDOW_HOURS valid hours and is formed by window_daily_mean, nowhere else, so that a
+#     value and the spread it is standardized with follow the same rule.
+MIN_WINDOW_HOURS = 3
+HOURS_PER_DAY = 24
 # Local solar hour bins of the diurnal cycle, [lo, hi), for the hour-resolved per-cell verification.
 HOUR_BINS = {f"h{lo:02d}_{lo + 4:02d}": (lo, lo + 4) for lo in range(0, 24, 4)}
 WINDOW_LABELS.update({name: f"Solar {lo:02d}-{hi:02d} h" for name, (lo, hi) in HOUR_BINS.items()})
 
 MONTH_INITIALS = "JFMAMJJASOND"
+
+
+def window_daily_mean(hourly, in_window=None, min_hours=MIN_WINDOW_HOURS):
+    """Daily values of a window: per day and pixel the mean of the hourly values inside it.
+
+    hourly: (n_days * 24, n_pixels), from 00 UTC of the first day. in_window: boolean of the
+    same shape, True for the hours of the window; None = every hour of the day. A day with
+    fewer than min_hours valid hours in the window is NaN. Returns (n_days, n_pixels)."""
+    if in_window is not None:
+        hourly = np.where(in_window, hourly, np.nan)
+    by_day = hourly.reshape(-1, HOURS_PER_DAY, hourly.shape[1])
+    valid_hours = np.isfinite(by_day).sum(axis=1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)  # days without a valid hour
+        day_mean = np.nanmean(by_day, axis=1)
+    return np.where(valid_hours >= min_hours, day_mean, np.nan).astype(np.float32)
 
 
 def solar_hour(df):

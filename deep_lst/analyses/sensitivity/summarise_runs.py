@@ -1,7 +1,7 @@
 """Cross-run table of the input sensitivity: per variable, window and forecast day the RMSE
 increase of each run's summary.csv, averaged over the runs with its range.
 
-    python scripts/sensitivity/summarise_runs.py --experiments mlp_smoothl1_h24_full_v16_hydrostates \\
+    python -m deep_lst.analyses.sensitivity.summarise_runs --experiments mlp_smoothl1_h24_full_v16_hydrostates \\
         mlp_smoothl1_h24_full_v16_hydrostates_s7 mlp_smoothl1_h24_full_v16_hydrostates_s23 \\
         --eval_name eval_mtg --out results/independent/sensitivity/full_v16_hydrostates_eval_mtg.csv
 """
@@ -11,8 +11,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from deep_lst.sensitivity.forecast import sensitivity_dir
 from deep_lst.utils.io import ExperimentPaths
+
+from .forecast import sensitivity_dir
 
 
 def main():

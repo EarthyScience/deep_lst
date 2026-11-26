@@ -1,7 +1,7 @@
 """Perturbed inference: model, preload and dataset of an experiment are built once, then one
-forecast store is written per perturbed input, next to the run's own forecast.zarr:
+forecast store is written per perturbed input, into the folder of the analysis:
 
-    experiments/<experiment>/<version>/results/<eval>/sensitivity/<method>_<block>/<modality>.<variable>.zarr
+    experiments/<experiment>/<version>/results/analyses/sensitivity/<eval>/<method>_<block>/<modality>.<variable>.zarr
 """
 
 from torch.utils.data import DataLoader
@@ -30,7 +30,7 @@ def stored_inputs(config, var_names):
 
 
 def sensitivity_dir(paths, experiment, version, eval_name, method, block):
-    return paths.results_dir(experiment, version, eval_name) / "sensitivity" / f"{method}_{block}"
+    return paths.analysis_dir(experiment, version, "sensitivity", eval_name) / f"{method}_{block}"
 
 
 class PerturbedInference:
