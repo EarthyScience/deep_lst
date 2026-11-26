@@ -1,7 +1,8 @@
 """The SLURM launcher (deep_lst/launch.py) and the files it reads.
 
 Covered:
-  - every conf/experiments/<name>.yaml composes and is named after the run it composes
+  - every conf/experiments/<name>.yaml composes, is named after the run it composes, and
+    launches that run on eval sets the launcher can use
   - every conf/campaign/<name>.yaml is well formed and names runs and eval sets the launcher
     can use
   - the jobs of a campaign on a new run, and their dependencies
@@ -53,10 +54,16 @@ def test_experiment_file_is_named_after_its_run(name):
     run_name = launch.compose_experiment(name)[1]
     assert run_name == name
 
+    campaign = launch.read_launch(name)
+    assert campaign["runs"] == [name]
+    for eval_name in campaign.get("evals", []):
+        verification = launch.read_verification(eval_name)
+        assert set(verification["windows"]) <= set(MASKS)
+
 
 @pytest.mark.parametrize("name", CAMPAIGNS)
 def test_campaign_file_names_what_the_launcher_can_use(name):
-    campaign = launch.read_campaign(name)
+    campaign = launch.read_launch(name)
 
     if "train" in campaign["stages"]:
         for run_name in campaign["runs"]:
@@ -76,7 +83,37 @@ def test_unknown_campaign_key_is_refused():
         launch.check_campaign(campaign)
 
 
-# ── a campaign on a new run ───────────────────────────────────────────────────
+def conf_copy(tmp_path):
+    """A conf folder that links every part of the tracked one but its experiments and campaigns."""
+    conf_dir = tmp_path / "conf"
+    (conf_dir / "experiments").mkdir(parents=True)
+    (conf_dir / "campaign").mkdir()
+    for entry in CONF_DIR.iterdir():
+        if entry.name not in ("experiments", "campaign"):
+            (conf_dir / entry.name).symlink_to(entry)
+    return conf_dir
+
+
+def test_experiment_launches_its_own_run():
+    campaign = launch.read_launch(EXAMPLE)
+
+    assert campaign == {**new_run_campaign(), "runs": [EXAMPLE]}
+
+
+def test_campaign_file_is_read_under_its_name(monkeypatch, tmp_path):
+    conf_dir = conf_copy(tmp_path)
+    campaign_text = "stages: [infer, evaluate]\nruns: [old_run]\nevals: [eval_mtg_new_val]\n"
+    (conf_dir / "campaign" / "old_runs.yaml").write_text(campaign_text)
+    monkeypatch.setattr(launch, "CONF_DIR", conf_dir)
+
+    campaign = launch.read_launch("old_runs")
+
+    assert campaign == {"stages": ["infer", "evaluate"], "runs": ["old_run"], "evals": [HOLDOUT]}
+    with pytest.raises(FileNotFoundError):
+        launch.read_launch("neither_experiment_nor_campaign")
+
+
+# ── a new run ─────────────────────────────────────────────────────────────────
 
 
 def test_jobs_of_a_new_run(paths):
@@ -154,11 +191,7 @@ def test_seed_replicates_are_named_by_their_seed(paths):
 
 
 def test_experiment_file_with_another_name_is_refused(monkeypatch, tmp_path, paths):
-    conf_dir = tmp_path / "conf"
-    (conf_dir / "experiments").mkdir(parents=True)
-    for entry in CONF_DIR.iterdir():
-        if entry.name != "experiments":
-            (conf_dir / entry.name).symlink_to(entry)
+    conf_dir = conf_copy(tmp_path)
     source = CONF_DIR / "experiments" / f"{EXAMPLE}.yaml"
     (conf_dir / "experiments" / "my_run.yaml").write_text(source.read_text())
     monkeypatch.setattr(launch, "CONF_DIR", conf_dir)

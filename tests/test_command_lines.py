@@ -27,8 +27,6 @@ CONF_DIR = REPO_ROOT / "conf"
 # script name on a command line -> the config it composes
 ENTRY_POINTS = {
     "train.py": "train",
-    "train_mlp.sh": "train",
-    "train_transformer.sh": "train",
     "finetune.py": "finetune",
     "run_finetune.sh": "finetune",
     "infer.py": "infer",
@@ -152,7 +150,7 @@ def _compose_errors(command_lines, source):
         overrides = []
         for key, value in tokens:
             unknown_at_test_time = "$" in value or "<" in value
-            if unknown_at_test_time and key in CONFIG_GROUPS:
+            if unknown_at_test_time and key.lstrip("+") in CONFIG_GROUPS:
                 continue
             if unknown_at_test_time:
                 value = "0"
@@ -215,7 +213,7 @@ def test_the_reader_finds_the_command_lines_it_is_meant_to():
     """Guards the parsing above: a reader that finds nothing would pass every script."""
     script = "\n".join(
         [
-            'LAUNCH="scripts/training/train_mlp.sh"',
+            'LAUNCH="scripts/job.sh srun python3 deep_lst/train.py"',
             'ARGS="loss=smoothl1 horizon=h24"',
             "for comp in a b; do",
             '    [ "${comp}" == "a" ] && extra="objective.terms.increment=1"',

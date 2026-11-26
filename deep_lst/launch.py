@@ -1,37 +1,45 @@
-"""Submit the stages of a campaign to SLURM.
+"""Submit the training, inference and evaluation of an experiment to SLURM.
 
-A campaign is one file conf/campaign/<name>.yaml. It says which stages run on which runs and
-on which eval sets:
+An experiment is one file conf/experiments/<run>.yaml: a training run, named by its choices,
+and a launch block that says what is done with it:
 
-    stages: [train, infer, evaluate]   # any subset, in this order
-    runs: [<run>, ...]                 # run names (folders under experiments/)
-    evals: [<eval>, ...]               # eval sets (conf/eval/), for infer and evaluate
-    seeds: [42, 7, 23]                 # optional: replicates <run>_s<seed> of every run
-    slurm: {train: <profile>, infer: <profile>}   # optional, conf/slurm/
-    infer: {init_fill: gated}          # optional: inference with another init fill
-    evaluate: {months: [1, 2, 3, 4]}   # optional: month windows on top of the eval set's
+    launch:
+      stages: [train, infer, evaluate]   # any subset, in this order
+      evals: [<eval>, ...]               # eval sets (conf/eval/), for infer and evaluate
+      seeds: [42, 7, 23]                 # optional: replicates <run>_s<seed>
+      slurm: {train: <profile>, infer: <profile>}   # optional, conf/slurm/
+      infer: {init_fill: gated}          # optional: inference with another init fill
+      evaluate: {months: [1, 2, 3, 4]}   # optional: month windows on top of the eval set's
+
+    python -m deep_lst.launch <run> --dry-run
+    python -m deep_lst.launch <run>
+    python -m deep_lst.launch <run> --stages evaluate --overwrite
 
 The stages:
 
-    train     deep_lst/train.py +experiments=<run>; the run needs its experiment file
-              conf/experiments/<run>.yaml
-    infer     deep_lst/infer.py, one job per run and eval set
-    evaluate  per run and eval set: the verify passes (verif_init, verif_pixel, verif_anom,
+    train     deep_lst/train.py +experiments=<run>
+    infer     deep_lst/infer.py, one job per eval set
+    evaluate  per eval set: the verify passes (verif_init, verif_pixel, verif_anom,
               verif_diurnal), then deep_lst/evaluate.py
 
 chained with afterok: the inference waits for the training, the verify passes for the
 inference, evaluate for the verify passes. A stage whose output exists is skipped: the run
-folder (train), forecast.zarr (infer), tables/scores.csv (evaluate). Inference and evaluation
-need a trained run only, with or without an experiment file.
+folder (train), forecast.zarr (infer), tables/scores.csv (evaluate). --dry-run prints every
+sbatch line and the number of jobs, and submits nothing.
 
-    python -m deep_lst.launch <campaign> --dry-run
-    python -m deep_lst.launch <campaign>
-    python -m deep_lst.launch <campaign> --stages evaluate --overwrite
+A campaign, conf/campaign/<name>.yaml, is for stages on runs that exist already, with or
+without an experiment file, or on several runs at once. It has the keys of a launch block and
+the runs:
 
---dry-run prints every sbatch line and the number of jobs, and submits nothing. Resources come
-from the profiles conf/slurm/<profile>.yaml (training: gpu_<model> unless the campaign names
-one; inference: gpu_infer); the windows and the memory of the verify passes from the
-verification block of conf/eval/<eval>.yaml. Run from the repository root.
+    stages: [infer, evaluate]
+    runs: [<run>, ...]                 # run names (folders under experiments/)
+    evals: [<eval>, ...]
+
+    python -m deep_lst.launch <name> --dry-run
+
+Resources come from the profiles conf/slurm/<profile>.yaml (training: gpu_<model> unless
+another is named; inference: gpu_infer); the windows and the memory of the verify passes from
+the verification block of conf/eval/<eval>.yaml. Run from the repository root.
 
 Jobs that read the same pixel selection share one preload cache. When that cache does not
 exist yet, launch one run first and the others once its cache is written.
@@ -88,12 +96,31 @@ def load_yaml(path):
 # --- campaign and experiment files ---
 
 
-def read_campaign(name):
-    path = CONF_DIR / "campaign" / f"{name}.yaml"
-    if not path.exists():
-        raise FileNotFoundError(f"no campaign file {path}")
-    campaign = load_yaml(path)
-    check_campaign(campaign, path)
+def read_launch(name):
+    """What is launched under a name: an experiment with its launch block, or a campaign.
+
+    An experiment launches its own run: its launch block is a campaign without `runs`.
+    """
+    campaign_path = CONF_DIR / "campaign" / f"{name}.yaml"
+    is_campaign = campaign_path.exists()
+    is_experiment = experiment_path(name).exists()
+    if is_campaign and is_experiment:
+        raise ValueError(f"{name} is an experiment and a campaign: rename the campaign")
+    if is_campaign:
+        campaign = load_yaml(campaign_path)
+        check_campaign(campaign, campaign_path)
+        return campaign
+    if not is_experiment:
+        raise FileNotFoundError(f"no experiment {experiment_path(name)} and no campaign {campaign_path}")
+
+    launch_block = load_yaml(experiment_path(name)).get("launch")
+    if launch_block is None:
+        raise ValueError(f"{experiment_path(name)} has no launch block (stages, evals)")
+    if "runs" in launch_block:
+        raise ValueError(f"{experiment_path(name)}: the launch block names no runs, it launches its own")
+    campaign = dict(launch_block)
+    campaign["runs"] = [name]
+    check_campaign(campaign, experiment_path(name))
     return campaign
 
 
@@ -381,8 +408,8 @@ def submit(jobs, dry_run):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Submit the stages of a campaign to SLURM.")
-    parser.add_argument("campaign", help="Name of conf/campaign/<name>.yaml.")
+    parser = argparse.ArgumentParser(description="Submit the stages of an experiment or a campaign to SLURM.")
+    parser.add_argument("name", help="An experiment (conf/experiments/) or a campaign (conf/campaign/).")
     parser.add_argument(
         "--stages",
         nargs="+",
@@ -398,12 +425,12 @@ def main():
     parser.add_argument("--dry-run", action="store_true", help="Print the sbatch lines, submit nothing.")
     args = parser.parse_args()
 
-    campaign = read_campaign(args.campaign)
+    campaign = read_launch(args.name)
     stages = campaign["stages"]
     if args.stages is not None:
         outside = [stage for stage in args.stages if stage not in stages]
         if outside:
-            parser.error(f"the campaign {args.campaign} has no stages {outside}")
+            parser.error(f"{args.name} has no stages {outside}")
         stages = args.stages
 
     jobs, skipped = plan_campaign(campaign, stages, args.overwrite, ExperimentPaths())

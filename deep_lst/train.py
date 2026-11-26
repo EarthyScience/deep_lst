@@ -53,6 +53,7 @@ def main(cfg: DictConfig) -> None:
 
     smoke = config.pop("smoke", False)
     tag = config.pop("tag", None)
+    config.pop("launch", None)  # the launch block of an experiment file, read by deep_lst/launch.py
     hpo_path = config.pop("hpo_path", None)
     use_hpo = config.pop("hpo", False)
 

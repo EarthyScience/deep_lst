@@ -48,6 +48,9 @@ python deep_lst/train.py model=transformer objective=rollout loss=smoothl1 horiz
 anything, and `--help` lists the options of every group. Every run saves its composed config as
 `config.yml` in its run directory; that file, not `conf/`, is the record of what a run did.
 
+The SLURM launcher `deep_lst/launch.py` reads `conf/experiments/` (one file per experiment, a
+Hydra group as well) and `conf/slurm/`. They are described in section 8.
+
 Every root file ends with a `hydra:` block that keeps Hydra from changing the working directory,
 from writing its own output directory and from logging below warning level. It is not meant to
 be edited.
@@ -399,6 +402,7 @@ inference and replaces the test split.
 | `experiment` | required | name of the run |
 | `version` | `version_0` | version directory of the run |
 | `eval_name` | set by the `eval` option | name of the evaluation set; the forecasts are stored under it |
+| `verification` | set by the `eval` option, else `null` | windows and memory of the verification of the set (section 5.1). The inference does not read it. |
 | `best` | `true` | `true` loads `best.ckpt`, `false` loads `last.ckpt` |
 | `land_water_mask` | `true` | keep land pixels only (LANDCOV classes 1 to 16); drops ocean and inland water |
 | `inference_horizon` | `240` | length of the rollout in hours. Has to be at least the horizon the run was trained with. |
@@ -438,6 +442,15 @@ index file under `assets/spatial/`, the `temporal` name its file under `assets/t
 `test` is the test year 2024 (8760 hours from 1 January). The options with `anchor: mtg` are site selections (holdouts, or
 the training sites over the test year); those with `anchor: seviri` are dense regions.
 
+An option can carry a `verification` block. `deep_lst/launch.py` reads it when it
+evaluates a run on the set; an option without the block cannot be evaluated through it.
+
+| Key | Meaning |
+|---|---|
+| `verification.windows` | what the verify passes get as `--windows`: window sets (`plain`, `kg`, `fvc`, `green`; `WINDOW_SETS` in `deep_lst/evaluation/masks.py`) or single windows |
+| `verification.memory` | memory request of one verify pass, e.g. `500G` |
+| `verification.monthly_maps` | `true` adds a `verif_pixel` pass with the twelve month windows, for the month gifs. Default `false`. |
+
 ---
 
 ## 6. `conf/sensitivity.yaml`
@@ -473,7 +486,58 @@ variables (`load`), the transform and the `increment_vars` come from the `source
 
 ---
 
-## 8. What has to fit together
+## 8. Experiments, campaigns and SLURM profiles
+
+Read by `deep_lst/launch.py`, which submits the stages of the pipeline as SLURM jobs
+(`docs/RUNBOOK.md`, section 5).
+
+### 8.1 `conf/experiments/`
+
+One file per experiment: a training run and what is done with it. It is a Hydra group, added
+to `conf/train.yaml` with `+experiments=<run>`:
+
+- Its `defaults` name one option of `model`, `objective`, `loss`, `horizon` and `data` (as
+  `override /<group>: <option>`).
+- Below them it sets `_version` and any other key of `conf/train.yaml` (section 2). A section
+  that a group writes can be changed in part: `features.<modality>.inputs` replaces the inputs
+  of one modality of the data option and leaves the others.
+- The file name is the run name these choices compose, `tag` included
+  (`docs/ARCHITECTURE.md`, section 1); the launcher checks it.
+- The `launch` block is read by the launcher only and is not part of the run's `config.yml`.
+
+The group is called `experiments` because `experiment` is a key of `conf/infer.yaml`.
+
+| Key of `launch` | Default | Meaning |
+|---|---|---|
+| `stages` | required | any of `train`, `infer`, `evaluate` |
+| `evals` | required with `infer` or `evaluate` | options of the group `eval` (section 5.1) |
+| `seeds` | the seed of the run | the run once per seed. A seed other than the run's own gives the replicate `<run>_s<seed>`. |
+| `slurm.train` | `gpu_<model>` | profile of the training jobs |
+| `slurm.infer` | `gpu_infer` | profile of the inference jobs |
+| `infer.init_fill` | as trained | `init_fill` of the inference (section 5). A value that differs from the trained one gets its own forecast store and verification; `deep_lst/evaluate.py` is not run for it. |
+| `evaluate.months` | none | months (1 to 12) passed to the verify passes and to `deep_lst/evaluate.py` as `--months` |
+
+### 8.2 Campaigns
+
+A campaign, `conf/campaign/<campaign>.yaml`, runs stages on runs that exist already or on
+several runs at once. Plain yaml, not a Hydra group. It has the keys of a launch block and
+
+| Key | Default | Meaning |
+|---|---|---|
+| `runs` | required | run names. The stage `train` needs the experiment file of each; `infer` and `evaluate` need the trained run only. With `seeds`, every run needs its experiment file. |
+
+### 8.3 `conf/slurm/`
+
+One file per kind of job. `sbatch` holds `sbatch` options by their long names (`partition`,
+`gres`, `cpus-per-task`, `mem`, `time`, ...), `env` the environment variables set for the job
+(thread counts). `gpu_mlp` and `gpu_transformer` are the training profiles, `gpu_infer` and
+`cpu_infer` the inference profiles; `verif`, `verif_diurnal` and `evaluate` belong to the
+verify passes and `deep_lst/evaluate.py`. `verif` has no memory of its own: it comes from
+`verification.memory` of the evaluation set.
+
+---
+
+## 9. What has to fit together
 
 `deep_lst/train.py` and `deep_lst/finetune.py` stop before reading any data when:
 

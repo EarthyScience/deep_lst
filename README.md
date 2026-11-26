@@ -56,13 +56,15 @@ uv run python -m deep_lst.evaluate --experiment <run> --eval_name <eval>
 `<selection>` names a set of training pixels, `<eval>` an evaluation set configured in
 `conf/eval/`, and `<run>` the trained run. Stage 4 has two more passes with the same
 arguments, `verif_pixel` and `verif_anom`; all three compare the model with reference
-forecasts that `scripts/assets/run_baselines.py` extracts once per evaluation set.
+forecasts that `scripts/assets/run_baselines.py` extracts once per evaluation set. On a SLURM
+cluster, `deep_lst/launch.py` submits stages 2 to 5 as chained jobs
+([`docs/RUNBOOK.md`](docs/RUNBOOK.md), section 5).
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `deep_lst/` | the package; its root holds the entry points for training, fine-tuning, inference and evaluation, and the Lightning module |
+| `deep_lst/` | the package; its root holds the entry points for training, fine-tuning, inference and evaluation, the SLURM launcher and the Lightning module |
 | `deep_lst/dataset/` | loads the selected pixels of every store into memory once, then serves normalised lookback and horizon windows as batches |
 | `deep_lst/models/` | the MLP and transformer backbones, and the embedding of categorical static inputs they share |
 | `deep_lst/inference/` | the forecast rollout of a trained run over an evaluation set, written to `forecast.zarr` |
@@ -73,7 +75,7 @@ forecasts that `scripts/assets/run_baselines.py` extracts once per evaluation se
 | `deep_lst/exploration/` | stand-alone analyses of the data and the site sampling; not part of the pipeline |
 | `deep_lst/nas/` | hyper-parameter search |
 | `deep_lst/utils/` | shared helpers: experiment paths, config handling, computed solar and time features, normalisation, grid mapping |
-| `conf/` | Hydra configuration: one root file per entry point and the groups model, objective, loss, optim, horizon, data, sources and eval |
+| `conf/` | Hydra configuration: one root file per entry point and the groups model, objective, loss, optim, horizon, data, sources and eval; one file per experiment and the SLURM profiles of the launcher |
 | `scripts/` | entry points outside the package (assets, sensitivity) and SLURM launchers written for the MPI-BGC cluster |
 | `tests/` | pytest suite; runs in CI without the data stores |
 

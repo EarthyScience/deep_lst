@@ -13,8 +13,8 @@ The month frames need verif/by_pixel_monthly.nc from
 
     python -m deep_lst.evaluation.verif_pixel --experiment <exp> --eval_name <name> --windows all --monthly
 
-(thirteen stacked windows: ~450G on train_mtg_new; run_climpred.sh submits it for the
-training sites), pooled into forecast days exactly as derive.py pools by_pixel.nc
+(thirteen stacked windows: ~450G on train_mtg_new; a campaign submits it for the eval
+sets with verification.monthly_maps), pooled into forecast days exactly as derive.py pools by_pixel.nc
 (derive.pixel_day_scores). The month is the valid-time month, as for the JFMA windows,
 so the January frame also holds the first January days of the following year from the
 late-December inits.

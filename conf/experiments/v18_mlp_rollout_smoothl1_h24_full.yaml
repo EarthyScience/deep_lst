@@ -1,8 +1,9 @@
 # @package _global_
-# One training run. The file name is the run name, composed from the choices below:
+# One experiment: a training run and what is done with it. The file name is the run name,
+# composed from the choices below:
 #   <_version>_<model>_<objective>_<loss>_<horizon>_<data>[_<tag>]
-# Train it alone:       python deep_lst/train.py +experiments=v18_mlp_rollout_smoothl1_h24_full
-# Train it on SLURM:    list it under runs: in a campaign (conf/campaign/), see deep_lst/launch.py
+#   python -m deep_lst.launch v18_mlp_rollout_smoothl1_h24_full --dry-run     (SLURM)
+#   python deep_lst/train.py +experiments=v18_mlp_rollout_smoothl1_h24_full   (training only)
 defaults:
   - override /model: mlp
   - override /objective: rollout
@@ -11,6 +12,19 @@ defaults:
   - override /data: full
 
 _version: v18
+tag: null    # names what the choices above do not, e.g. nostl for the feature change below
+
+# 1. data: what differs from the data option above. Nothing in this run; a change looks like
+# features:
+#   era5_land:
+#     inputs: [swvl1, swvl2, t2m, d2m, solar_zenith]
+#     context_vars: [swvl1, swvl2, t2m, d2m, solar_zenith]
+
+# 2. training
 _spatial: mtg_new               # training selection
 _spatial_val: eval_mtg_new_val  # validation selection
-tag: null                       # for what the groups do not name, e.g. lb72 with window.lookback: 72
+
+# 3. what deep_lst/launch.py submits: the stages, and the eval sets of inference and evaluation
+launch:
+  stages: [train, infer, evaluate]
+  evals: [eval_mtg_new_val, train_mtg_new]

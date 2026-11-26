@@ -83,6 +83,10 @@ and not part of the name. `_spatial`, `seed` and any override are **not** part o
 so put them into `tag`; otherwise two runs land in the same `experiments/<run>/` directory
 as `version_0`, `version_1`, ... and are hard to tell apart.
 
+An experiment file `conf/experiments/<run>.yaml` fixes these choices for one run and carries the
+run name as its file name; `deep_lst/launch.py`, which submits the runs to SLURM, refuses a
+file whose name differs from the name its choices compose (`docs/RUNBOOK.md`, section 5).
+
 Every run writes `experiments/<run>/version_N/` with:
 
 - `config.yml`: the fully resolved config (the ground truth of what was run)

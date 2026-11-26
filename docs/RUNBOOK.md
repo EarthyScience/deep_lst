@@ -90,8 +90,10 @@ Check these locations in a new clone:
    and the preload cache. The defaults keep the existing BGC store and scratch locations.
    Set `preload_cache_root` explicitly or use `DEEP_LST_CACHE_ROOT` to choose another cache.
    See `docs/CONFIGURATION.md` for precedence and examples.
-2. The SLURM launchers under `scripts/` hard-code the path of the maintainer's clone, most of
-   them as `WORKDIR=` near the top; replace it with the path of your clone.
+2. The launcher of the pipeline (`deep_lst/launch.py`, section 5) needs no path. The other
+   SLURM launchers under `scripts/` (assets, sensitivity, exploration) hard-code the path of the
+   maintainer's clone, most of them as `WORKDIR=` near the top; replace it with the path of your
+   clone.
 
 All other paths in `ExperimentPaths` (`assets/`, `experiments/`, `results/`) are relative to
 the current working directory. **Always run from the repository root**; the launchers `cd`
@@ -241,33 +243,76 @@ are physical reference forecasts per evaluation set, extracted by
 ## 5. Running the pipeline
 
 The stages are: statistics (once per training selection) -> training -> inference on an
-evaluation set -> verification. All entry points are Python scripts taking Hydra overrides,
-run from the repository root inside the deep_lst venv. On the cluster, wrap them in SLURM
-jobs; the launchers are tracked under `scripts/`. The training launcher looks like this
-(`scripts/training/train_mlp.sh`, abridged; `scripts/training/train_transformer.sh` differs in
-walltime and job name only; adapt `WORKDIR`):
+evaluation set -> verification and evaluation. All entry points are Python scripts taking
+Hydra overrides or arguments, run from the repository root inside the deep_lst venv. On the
+cluster, training, inference and evaluation run as SLURM jobs that `deep_lst/launch.py`
+submits from one file per experiment, `conf/experiments/<run>.yaml`. The file holds what is
+specific to the experiment, in the order of the pipeline
+(`conf/experiments/v18_mlp_rollout_smoothl1_h24_full.yaml` is an example):
 
-```bash
-#!/bin/bash
-#SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=32
-#SBATCH --mem=256G
-#SBATCH --nodes=1
-#SBATCH --time=24:00:00
-#SBATCH --output=scripts/out/train_mlp.%j
+```yaml
+# @package _global_
+defaults:
+  - override /model: mlp
+  - override /objective: rollout
+  - override /loss: smoothl1
+  - override /horizon: h24
+  - override /data: full
 
-export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-WORKDIR=/Net/Groups/BGI/people/<you>/deep_lst
-cd $WORKDIR
-source $WORKDIR/.venv/bin/activate
-export PYTHONPATH=$WORKDIR
+_version: <version>
+tag: <tag>
 
-srun python3 ${WORKDIR}/deep_lst/train.py "$@"
+# 1. data: what differs from the data option above
+features:
+  era5_land:
+    inputs: [swvl1, swvl2, t2m, d2m, solar_zenith]
+    context_vars: [swvl1, swvl2, t2m, d2m, solar_zenith]
+
+# 2. training
+_spatial: <selection>
+_spatial_val: <holdout>
+
+# 3. the stages to submit, and the evaluation sets of inference and evaluation
+launch:
+  stages: [train, infer, evaluate]
+  evals: [<eval>, <eval>]
 ```
 
-Everything after the script name is passed through as Hydra overrides:
-`sbatch scripts/training/train_mlp.sh model=mlp tag=<tag>`.
+```
+python -m deep_lst.launch <run> --dry-run   # prints every sbatch line and the number of jobs
+python -m deep_lst.launch <run>             # submits
+```
+
+The jobs are chained with `afterok`: the inference waits for the training, the verification
+for the inference, the evaluation for the verification. A stage whose output exists is
+skipped, so an experiment can be launched again to fill gaps, for example after adding an
+evaluation set. `--stages <stage> ...` restricts a launch to some of the stages; `--overwrite`
+repeats inference and evaluation whose output exists (a training is never repeated).
+
+Optional keys of the launch block:
+
+| Key | Meaning |
+|---|---|
+| `seeds: [42, 7]` | the run is trained once per seed; a seed other than the run's own gives the replicate `<run>_s<seed>` |
+| `slurm: {train: <profile>, infer: <profile>}` | profiles other than the defaults (`gpu_<model>` for the training, `gpu_infer` for the inference) |
+| `infer: {init_fill: <value>}` | inference with an init fill other than the trained one (section 5.7) |
+| `evaluate: {months: [1, 2, 3, 4]}` | verification windows for these months, on top of the windows of the evaluation set |
+
+The resources of every kind of job are a profile, `conf/slurm/<profile>.yaml`: `sbatch` options
+and thread settings. Every job runs through `scripts/job.sh`, which activates the venv of the
+repository and runs the command it is given; the job log is `scripts/out/<job name>.<jobid>`.
+The launcher does not order jobs around a missing preload cache: on a new selection, launch
+one experiment first (section 4.6).
+
+A campaign, `conf/campaign/<campaign>.yaml`, is for stages on runs that exist already, with or
+without an experiment file, or on several runs at once. It has the keys of a launch block and
+the runs, and is launched by its name in the same way:
+
+```yaml
+stages: [infer, evaluate]
+runs: [<run>, <run>]
+evals: [<eval>]
+```
 
 ### 5.1 Weights & Biases
 
@@ -280,19 +325,22 @@ uv run wandb login          # paste your API key; it is stored in ~/.netrc
 ```
 
 The code sets neither entity nor mode, but the W&B SDK reads environment variables: export
-`WANDB_ENTITY=<team>` in the launcher if the runs should land in a shared team, and
-`WANDB_MODE=offline` to log locally only. Local run files go to `wandb/` in the repo.
+`WANDB_ENTITY=<team>` before launching if the runs should land in a shared team, and
+`WANDB_MODE=offline` to log locally only (the jobs inherit the environment they are submitted from). Local run files go to `wandb/` in the repo.
 `smoke=true` or `wandb_logger=false` disable W&B; the CSV logger stays on.
 
 ### 5.2 Smoke test
 
 Before anything else, check that your clone works end to end on a selection whose statistics
-exist:
+exist. `scripts/job.sh` runs any entry point as a job, here the training with overrides and
+without an experiment file:
 
 ```
-sbatch scripts/training/train_mlp.sh model=mlp _spatial=<selection> smoke=true
+sbatch --partition=gpu --gres=gpu:1 --cpus-per-task=32 --mem=256G --time=02:00:00 \
+       --output=scripts/out/smoke.%j scripts/job.sh \
+       srun python3 deep_lst/train.py _spatial=<selection> smoke=true
 squeue -u $USER
-tail -f scripts/out/train_mlp.<jobid>
+tail -f scripts/out/smoke.<jobid>
 ```
 
 This is a 1-epoch, 3-batch run; the first one on a selection also builds the preload cache,
@@ -301,16 +349,22 @@ so expect 30-60 min. Success is `experiments/<run>_smoke/version_0/` containing
 
 ### 5.3 Training
 
-```
-sbatch scripts/training/train_mlp.sh model=mlp _spatial=<selection> \
-       training.max_epochs=40 tag=<tag>
-sbatch --gres=gpu:4 scripts/training/train_transformer.sh model=transformer _spatial=<selection> \
-       training.batch_size=128 training.max_epochs=40 tag=<tag>
-```
+Write the experiment file of the run as shown at the top of this section. Its `defaults` name
+every group of the run name, and it sets `_version`; any other key of `conf/train.yaml` can be
+set in it (`window: {lookback: 72}`). A change of the data that only this experiment has is
+written into the file as the difference from the data option, per modality; a feature set that
+several experiments share is a file in `conf/data/`. The file name has to be the run name these
+choices compose, `tag` included: the launcher refuses another name and prints the expected
+one. `python deep_lst/train.py +experiments=<run> --cfg job --resolve` prints the complete
+config of the experiment without running anything, and without the last two options it trains
+the run outside SLURM.
 
-Conventions of the current campaigns: global batch 512 everywhere, the transformer as DDP on
-4 GPUs with per-rank batch 128 (it does not fit on one A40 at long lookbacks), the MLP on one
-GPU at 512. Since v18 the recipe (`window.lookback=168`, `model.static_encoding=integer`,
+The training profile is `conf/slurm/gpu_mlp.yaml` or `conf/slurm/gpu_transformer.yaml`, by the
+model of the run: one GPU, 32 CPUs, 256 GB. Conventions of the runs so far: global batch
+512 everywhere, the MLP on one GPU at 512, the transformer as DDP on 4 GPUs with per-rank batch
+128 (it does not fit on one A40 at long lookbacks). The latter needs a profile with
+`gres: gpu:4`, named under `slurm:` in the launch block, and `training: {batch_size: 128}` in
+the experiment file. Since v18 the recipe (`window.lookback=168`, `model.static_encoding=integer`,
 `objective.terms.increment=0`, `training.max_epochs=70`) is the config default; encode any
 deviation from it in `tag`. Measured: ~28 min/epoch transformer, ~8 min/epoch MLP (~7 h for
 70 epochs with the preload cache present).
@@ -327,7 +381,8 @@ deviation from it in `tag`. Measured: ~28 min/epoch transformer, ~8 min/epoch ML
 
 There is no plotting utility for learning curves in the package yet. The random seed is the
 config key `seed` (default 42, passed to `pl.seed_everything` in `deep_lst/train.py`); for repeat
-runs pass `seed=<n>` and put it into `tag`, because the seed is not part of the run name.
+runs list `seeds:` in the launch block. The seed is not part of the run name, so the launcher puts
+it into the tag of a replicate; with `deep_lst/train.py` by hand, pass `seed=<n>` and a `tag` that names it.
 
 ### 5.5 Inference
 
@@ -338,8 +393,10 @@ python deep_lst/infer.py eval=<eval> experiment=<run> version=version_0 \
     best=true inference_horizon=240 'splits.test.init_hours=[0, 6, 12, 18]'
 ```
 
-Run it as a GPU job (1 GPU, 32 CPUs, 256 GB, a few hours). The existing inference launchers
-add `unset SLURM_MEM_PER_GPU SLURM_MEM_PER_CPU` before `srun`; keep that line.
+For the launcher this is the stage `infer`: one job per run and evaluation set with the profile
+`conf/slurm/gpu_infer.yaml` (1 GPU, 32 CPUs, 256 GB, 8 h), started with the defaults of
+`conf/infer.yaml`. `conf/slurm/cpu_infer.yaml` runs the MLP on a CPU node when the GPU queue is
+deep; name it under `slurm:` in the launch block.
 Output: `experiments/<run>/<version>/results/<eval>/forecast.zarr`. The inference preload
 cache is keyed on the evaluation set, so the first job per set builds it (same race caveat as
 training). Use a validation-period evaluation set for model selection and keep the test-year
@@ -358,8 +415,22 @@ python -m deep_lst.evaluate    --experiment <run> --eval_name <eval> --version v
 
 A fourth pass, `verif_diurnal` (called with `--experiment`, `--eval_name` and `--version`), feeds
 the diurnal figures; `evaluate` skips them when it has not run.
-`scripts/evaluation/run_climpred.sh` submits the four passes for every evaluation set and
-`evaluate` as a dependent job, with the memory request of each set.
+
+For the launcher this is the stage `evaluate`: the four passes per run and evaluation set, and
+`evaluate` as a job that depends on them. The windows and the memory of the passes come from
+the `verification` block of the evaluation set (`conf/eval/<eval>.yaml`):
+
+```yaml
+verification:
+  windows: [plain, kg]
+  memory: 500G
+  monthly_maps: true
+```
+
+`windows` lists window sets (`plain`, `kg`, `fvc`, `green`; `WINDOW_SETS` in
+`deep_lst/evaluation/masks.py`) or single windows, `memory` is the request of one pass, and
+`monthly_maps` adds a `verif_pixel` pass with the twelve month windows for the month gifs. An
+evaluation set without this block cannot be evaluated through the launcher.
 
 The verification jobs are memory-bound (`big` partition, several hundred GB to 1 TB for dense
 regions; a holdout of a few hundred sites needs much less). `evaluate` derives skill against
@@ -395,7 +466,9 @@ on; off = drivers only), hidden from t0+1 on because it is never carried.
   such models and the history nowcast (the lead-1 diagnostic one hour early) for any other joint
   model, which allows `gated` without retraining; `always` needs the analysis. An inference whose
   `init_fill` deviates from the trained one writes `forecast_<init_fill>.zarr`, verified with
-  `--init_fill <value>` (outputs in `<kind>_<value>`).
+  `--init_fill <value>` (outputs in `<kind>_<value>`). In a launch block: `infer: {init_fill: <value>}`;
+  the verify passes follow, but `deep_lst/evaluate.py` does not read such a store yet, so the
+  launcher leaves the evaluation job out.
 
 Every rollout store written since 2026-10-23 has a uniform lead axis 0..H: lead 0 holds the state
 the rollout started from (`LST_pred`), the init observation (`LST_obs`), the nowcast (`LST_diag_pred`,
