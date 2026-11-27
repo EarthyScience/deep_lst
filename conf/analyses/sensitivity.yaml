@@ -1,0 +1,17 @@
+# @package _global_
+defaults:
+  - override /eval: eval_mtg_new_val
+
+splits:
+  test:
+    init_hours: [0]
+
+analysis:
+  num_workers: 12
+
+sensitivity:
+  method: permute_days
+  blocks: [month, all]
+  variables: null
+  seed: 0
+  score: true

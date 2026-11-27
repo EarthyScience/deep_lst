@@ -9,8 +9,11 @@ Covered:
   - inference and evaluation of an existing run without an experiment file
   - stages whose output exists are skipped
   - seed replicates, month windows and an init fill that deviates from the trained one
+  - every conf/analyses/<name>.yaml has a package the launcher can use, and the jobs of the
+    stage analyse: one per step, behind the inference on the eval set of the analysis
 """
 
+import importlib
 from pathlib import Path
 
 import pytest
@@ -22,6 +25,7 @@ from deep_lst.utils.io import CONF_DIR, ExperimentPaths
 FIXTURE_DIR = Path(__file__).parent / "fixtures"
 EXPERIMENTS = sorted(path.stem for path in (CONF_DIR / "experiments").glob("*.yaml"))
 CAMPAIGNS = sorted(path.stem for path in (CONF_DIR / "campaign").glob("*.yaml"))
+ANALYSES = sorted(path.stem for path in (CONF_DIR / "analyses").glob("*.yaml"))
 EXAMPLE = "v18_mlp_rollout_smoothl1_h24_full"
 HOLDOUT = "eval_mtg_new_val"
 ALL_STAGES = ("train", "infer", "evaluate")
@@ -73,6 +77,24 @@ def test_campaign_file_names_what_the_launcher_can_use(name):
         assert set(verification["windows"]) <= set(MASKS)
     for profile in campaign.get("slurm", {}).values():
         assert (CONF_DIR / "slurm" / f"{profile}.yaml").exists()
+    for analysis in campaign.get("analyses", []):
+        assert analysis in ANALYSES
+
+
+@pytest.mark.parametrize("name", ANALYSES)
+def test_analysis_file_has_a_package_the_launcher_can_use(name, paths):
+    package = importlib.import_module(f"deep_lst.analyses.{name}")
+    run_module = importlib.import_module(f"deep_lst.analyses.{name}.run")
+    config = launch.compose_analysis(name, "some_run")
+
+    assert (CONF_DIR / "eval" / f"{config['eval_name']}.yaml").exists()
+    folder = paths.analysis_dir("some_run", launch.VERSION, name, config["eval_name"])
+    outputs = package.step_outputs(folder, config[name], config["eval_name"])
+    assert list(outputs) == list(package.STEPS)
+    for step, profile in package.STEPS.items():
+        assert callable(getattr(run_module, step))
+        assert (CONF_DIR / "slurm" / f"{profile}.yaml").exists()
+        assert outputs[step]
 
 
 def test_unknown_campaign_key_is_refused():
@@ -270,3 +292,69 @@ def test_deviating_init_fill_gets_its_own_store_and_no_evaluate(paths):
     jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
     assert skipped == [f"infer old_run on {HOLDOUT}: forecast.zarr exists"]
     assert f"eval_old_run_{HOLDOUT}" in [job.name for job in jobs]
+
+
+# ── the stage analyse ─────────────────────────────────────────────────────────
+
+
+def test_analysis_steps_are_chained(paths):
+    existing_run(paths, "old_run")  # with a forecast on the eval set of the sensitivity analysis
+    campaign = {"stages": ["analyse"], "runs": ["old_run"], "analyses": ["sensitivity"]}
+
+    jobs, skipped = launch.plan_campaign(campaign, ("analyse",), False, paths)
+
+    assert skipped == []
+    forecast, figures = jobs
+    assert forecast.name == f"sensitivity_forecast_old_run_{HOLDOUT}"
+    assert forecast.stage == "analyse"
+    assert forecast.profile == "cpu_infer"
+    assert forecast.after == []
+    step_command = ["srun", "python3", "deep_lst/analyse.py", "analyses=sensitivity", "experiment=old_run"]
+    assert forecast.command == [*step_command, "step=forecast"]
+    assert figures.command == [*step_command, "step=figures"]
+    assert figures.profile == "analyse"
+    assert figures.after == [forecast.name]
+
+
+def test_analysis_waits_for_the_inference_on_its_eval_set(paths):
+    existing_run(paths, "old_run")  # no forecast on zambia, the eval set of the drought study
+    campaign = {"stages": ["infer", "analyse"], "runs": ["old_run"], "evals": ["zambia"], "analyses": ["drought"]}
+
+    jobs, _ = launch.plan_campaign(campaign, ("infer", "analyse"), False, paths)
+
+    by_name = {job.name: job for job in jobs}
+    assert by_name["drought_forecast_old_run_zambia"].after == ["infer_old_run_zambia"]
+    assert by_name["drought_index_old_run_zambia"].after == ["drought_forecast_old_run_zambia"]
+    assert by_name["drought_figures_old_run_zambia"].after == ["drought_index_old_run_zambia"]
+
+    jobs, skipped = launch.plan_campaign(campaign, ("analyse",), False, paths)
+    assert jobs == []
+    assert skipped == ["analyse drought of old_run on zambia: no forecast.zarr"]
+
+
+def test_finished_analysis_steps_are_skipped(paths):
+    existing_run(paths, "old_run")
+    (paths.results_dir("old_run", launch.VERSION, "zambia") / "forecast.zarr").mkdir(parents=True)
+    folder = paths.analysis_dir("old_run", launch.VERSION, "drought", "zambia")
+    (folder / "forecast_seasonal.zarr").mkdir(parents=True)
+    campaign = {"stages": ["analyse"], "runs": ["old_run"], "analyses": ["drought"]}
+
+    jobs, skipped = launch.plan_campaign(campaign, ("analyse",), False, paths)
+
+    assert [job.name for job in jobs] == ["drought_index_old_run_zambia", "drought_figures_old_run_zambia"]
+    assert jobs[0].after == []
+    assert skipped == ["analyse drought of old_run on zambia, step forecast: forecast_seasonal.zarr exists"]
+
+    jobs, skipped = launch.plan_campaign(campaign, ("analyse",), True, paths)
+    assert len(jobs) == 3
+    assert skipped == []
+
+
+def test_analyse_needs_analyses_that_exist():
+    campaign = {"stages": ["analyse"], "runs": ["old_run"]}
+    with pytest.raises(ValueError, match="analyse needs analyses"):
+        launch.check_campaign(campaign)
+
+    campaign["analyses"] = ["no_such_analysis"]
+    with pytest.raises(ValueError, match="no analysis"):
+        launch.check_campaign(campaign)

@@ -235,8 +235,12 @@ Old caches are never deleted automatically; watch your tscratch quota.
 
 `assets/baselines/{persistence,climatology_hourly,climatology_smoothed_hourly,era5_land}/<name>.nc`
 are physical reference forecasts per evaluation set, extracted by
-`scripts/assets/run_baselines.py --region <eval name> --test_year <year>` (launcher:
-`scripts/assets/run_baselines.sh`). Only verification needs them; training does not.
+`scripts/assets/run_baselines.py --region <eval name> --test_year <year> --force_sparse` (SLURM
+job: `scripts/assets/run_baselines.sh`; all evaluation sets in use:
+`scripts/assets/launch_baselines.sh`). The files are named as the verification looks them up
+for the evaluation set, and written per pixel like the forecast stores. They are extracted from
+the data stores, so they have to be extracted again when the stores change. Only verification
+and the analyses need them; training does not.
 
 ---
 

@@ -1,0 +1,9 @@
+# The drought study of southern Zambia (conf/analyses/drought.yaml) on a trained run: the
+# standard inference on the region, its verification with the months of the study, and the
+# analysis. Keys and stages: deep_lst/launch.py.
+#   python -m deep_lst.launch drought_zambia --dry-run
+stages: [infer, evaluate, analyse]
+runs: [v18_mlp_smoothl1_h24_full]
+evals: [zambia]
+evaluate: {months: [1, 2, 3, 4]}
+analyses: [drought]

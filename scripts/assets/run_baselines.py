@@ -4,7 +4,7 @@ Persistence + climatology come from the seviri LST series; the cross-modality re
 from a chosen modality variable (default era5_land skt). All read from the region's preload — the
 same cache inference builds — so baseline coords match forecast.zarr exactly.
 
-    uv run scripts/assets/run_baselines.py --region zambia_drought --test_year 2024
+    uv run scripts/assets/run_baselines.py --region zambia --test_year 2024 --force_sparse
 """
 
 import argparse
@@ -40,9 +40,14 @@ def parse_args():
     p.add_argument(
         "--force_sparse",
         action="store_true",
-        help="Write (valid_time, pixel) even for dense boxes; must mirror the inference force_sparse flag.",
+        help="Write (valid_time, pixel) even for dense boxes. The inference writes every forecast store "
+        "that way, so the baselines of a dense region need it.",
     )
-    p.add_argument("--out_key", default=None, help="Baseline filename key; defaults to the spatial name.")
+    p.add_argument(
+        "--out_key",
+        default=None,
+        help="Baseline filename key; defaults to the name the verification reads for the eval set.",
+    )
     return p.parse_args()
 
 
@@ -62,7 +67,10 @@ def build_config(region: str):
 def main():
     args = parse_args()
     config = build_config(args.region)
-    store_key = args.out_key or config["test_dataset"]["spatial"]
+    # The files are named as the verification looks them up for this eval set, which is not
+    # always the name of its pixel selection (zambia reads eval_zambia, eval_mtg_val its own
+    # validation-year files).
+    store_key = args.out_key or ExperimentPaths.baseline_spatial(args.region)
 
     paths = ExperimentPaths.from_config(config.get("paths"))
     shared = MultimodalDataset.preload_shared(config["modality_ids"], paths=paths, **config["test_dataset"])

@@ -64,19 +64,19 @@ cluster, `deep_lst/launch.py` submits stages 2 to 5 as chained jobs
 
 | Path | Role |
 |---|---|
-| `deep_lst/` | the package; its root holds the entry points for training, fine-tuning, inference and evaluation, the SLURM launcher and the Lightning module |
+| `deep_lst/` | the package; its root holds the entry points for training, fine-tuning, inference, evaluation and analyses, the SLURM launcher and the Lightning module |
 | `deep_lst/dataset/` | loads the selected pixels of every store into memory once, then serves normalised lookback and horizon windows as batches |
 | `deep_lst/models/` | the MLP and transformer backbones, and the embedding of categorical static inputs they share |
 | `deep_lst/inference/` | the forecast rollout of a trained run over an evaluation set, written to `forecast.zarr` |
 | `deep_lst/losses/` | training objectives: the autoregressive rollout loss and the losses for diagnostic targets |
 | `deep_lst/baselines/` | reference forecasts at the evaluation pixels: persistence, climatology, ERA5 and ERA5-Land |
 | `deep_lst/evaluation/` | verification of the forecasts against observations and baselines; derives scores, tables and figures |
-| `deep_lst/sensitivity/` | input sensitivity of a trained model: forecasts with one input perturbed at a time |
+| `deep_lst/analyses/` | analyses of a trained run with their own inference: the input sensitivity (forecasts with one input perturbed at a time) and the drought study (standardized LST anomaly, seasonal rollouts) |
 | `deep_lst/exploration/` | stand-alone analyses of the data and the site sampling; not part of the pipeline |
 | `deep_lst/nas/` | hyper-parameter search |
 | `deep_lst/utils/` | shared helpers: experiment paths, config handling, computed solar and time features, normalisation, grid mapping |
-| `conf/` | Hydra configuration: one root file per entry point and the groups model, objective, loss, optim, horizon, data, sources and eval; one file per experiment and the SLURM profiles of the launcher |
-| `scripts/` | entry points outside the package (assets, sensitivity) and SLURM launchers written for the MPI-BGC cluster |
+| `conf/` | Hydra configuration: one root file per entry point and the groups model, objective, loss, optim, horizon, data, sources, eval and analyses; one file per experiment and the SLURM profiles of the launcher |
+| `scripts/` | entry points outside the package (assets) and SLURM launchers written for the MPI-BGC cluster |
 | `tests/` | pytest suite; runs in CI without the data stores |
 
 ## Documentation

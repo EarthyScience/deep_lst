@@ -1,0 +1,15 @@
+# @package _global_
+defaults:
+  - override /eval: zambia
+
+drought:
+  months: [1, 2, 3, 4]
+  lead_hours: [26, 72, 228]
+  lead_half_width: 6
+  map_dekad: 2
+  events: ["2024-01-10", "2024-04-05"]
+  seasonal:
+    temporal: test_zambia_seasonal
+    init_hours: [0]
+    horizon: 2880
+    batch_size: 2048

@@ -14,11 +14,21 @@ from deep_lst.utils.io import ExperimentPaths
 CONF_DIR = Path(__file__).resolve().parents[1] / "conf"
 
 
-@pytest.mark.parametrize("entrypoint", ["train", "finetune", "infer", "statistics", "sensitivity"])
-def test_entrypoints_use_the_shared_paths_file(entrypoint):
+ENTRYPOINTS = [
+    ("train", []),
+    ("finetune", []),
+    ("infer", []),
+    ("statistics", []),
+    ("analyse", ["analyses=sensitivity"]),
+]
+
+
+@pytest.mark.parametrize("entrypoint, required", ENTRYPOINTS)
+def test_entrypoints_use_the_shared_paths_file(entrypoint, required):
+    store_root = "+paths.store_roots.seviri_product_hourly_lst=local-seviri"
     with initialize_config_dir(config_dir=str(CONF_DIR), version_base="1.3"):
-        default = compose(config_name=entrypoint)
-        cfg = compose(config_name=entrypoint, overrides=["+paths.store_roots.seviri_product_hourly_lst=local-seviri"])
+        default = compose(config_name=entrypoint, overrides=required)
+        cfg = compose(config_name=entrypoint, overrides=[*required, store_root])
     assert ExperimentPaths.from_config(default.paths) == ExperimentPaths()
     paths = ExperimentPaths.from_config(cfg.paths)
     assert paths.store_roots == {"seviri_product_hourly_lst": "local-seviri"}

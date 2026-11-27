@@ -4,7 +4,7 @@ perturbed store that keeps a thinned init set (the CPU launcher scores 00 UTC in
 import numpy as np
 import xarray as xr
 
-from deep_lst.sensitivity.scores import AMPLITUDE_WINDOW, amplitude_errors, score_cube
+from deep_lst.analyses.sensitivity.scores import AMPLITUDE_WINDOW, amplitude_errors, score_cube
 
 LEADS = np.arange(1, 49)  # two forecast days per init, 00 UTC inits at longitude 0
 INITS = [np.datetime64("2024-03-01T00"), np.datetime64("2024-03-02T00")]

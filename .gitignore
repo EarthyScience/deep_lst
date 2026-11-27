@@ -1,6 +1,7 @@
 CLEANUP_PLAN.md
 
 /assets/
+/assets_archive/
 results/
 plots/
 tables

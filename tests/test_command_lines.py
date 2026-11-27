@@ -30,7 +30,7 @@ ENTRY_POINTS = {
     "finetune.py": "finetune",
     "run_finetune.sh": "finetune",
     "infer.py": "infer",
-    "run_sensitivity.py": "sensitivity",
+    "analyse.py": "analyse",
     "compute_statistics.py": "statistics",
 }
 ENTRY_POINT = re.compile(r"(?<![\w.-])(" + "|".join(re.escape(name) for name in ENTRY_POINTS) + r")(?![\w.])")
