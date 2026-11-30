@@ -15,6 +15,7 @@ class Collator:
         dispatch: dict[str, Callable] = {
             "mlp": self.pack,
             "transformer": self.pack,
+            "patchtst": self.pack,
         }
         self._collate: Callable = dispatch[self.model_id]
         print(f"[Collator] model_id={self.model_id}, collate={self._collate.__name__}")

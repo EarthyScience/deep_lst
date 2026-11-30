@@ -13,7 +13,7 @@ group writes one section of the config and nothing else:
 
 | Group | Options | Default | Section | Sets |
 |---|---|---|---|---|
-| `model` | `mlp`, `transformer` | `mlp` | `model` | the architecture only: backbone, sizes, dropout, activation, `static_encoding`, `diagnostic_history` |
+| `model` | `mlp`, `transformer`, `patchtst` | `mlp` | `model` | the architecture only: backbone, sizes, dropout, activation, `static_encoding`, `diagnostic_history` |
 | `objective` | `rollout`, `rollout_gated`, `rollout_always`, `diagnostic` | `rollout` | `objective` | the training objective: class (`_target_`), `kind`, the weight of each loss term (`terms`), `detach_rollout`, `min_valid_fraction`, `init_fill`, `init_hide_fraction`, `checkpoint_monitor` |
 | `loss` | `smoothl1`, `mse`, `mae` | `smoothl1` | `objective.pointwise` | the function every loss term is scored with |
 | `optim` | `adamw_cosine` | `adamw_cosine` | `optim` | `learning_rate`, `weight_decay`, `warmup_steps`, `eps` |
@@ -35,6 +35,18 @@ rollout objective with the rollout term off, for a data option without a prognos
 read (`deep_lst.utils.config.validate_config`): `objective=diagnostic` needs no prognostic and at
 least one diagnostic, `init_fill` gated or always needs a diagnostic copy of every prognostic
 (`data=full_joint`).
+
+The two transformer backbones differ in how they turn the lookback window into tokens.
+`transformer` makes one history token per hour: the state values (0 where missing), their
+validity flags and the forcing context of that hour, projected to the token width. `patchtst`
+(`deep_lst/models/patchtst/`) puts `model.patch_size` consecutive hours into one token: the
+same channels of every hour of the patch, oldest hour first, go through one linear layer. The
+patches do not overlap and are aligned to the end of the window, so the last patch ends one
+hour before the step to predict; `window.lookback` therefore has to be a multiple of
+`model.patch_size`, which `validate_config` checks. A missing hour stays value 0 and flag 0
+inside its patch. The query token, the positional embedding (one slot per token), the attention
+option and the head are the same in both, and with `model.patch_size=1` the two compute the
+same function. The packages share no code, so a change in one never reaches the other.
 
 `splits` in `conf/train.yaml` says which pixels and hours `train`, `val` and `test` read
 (`spatial`, `stats_spatial`, `anchor`, `temporal`); the eval group (`conf/eval/`) overrides
@@ -163,7 +175,7 @@ not from `develop`.
   computed for that selection (`docs/RUNBOOK.md`, section 4.4).
 - Job dies immediately with no log: `scripts/out/` does not exist.
 - Two different runs share one run directory as `version_0` and `version_1`: `_spatial`,
-  `window.lookback` or `seed` were not put into `tag`.
+  `window.lookback`, `model.patch_size`, `model.attention` or `seed` were not put into `tag`.
 - The transformer at lookback 168 does not fit on one GPU at batch 512: on an A40 (44 GB)
   batches of 512 and 256 run out of memory, 128 takes 32.5 GB. It trains on 4 GPUs x 128
   (`docs/RUNBOOK.md`, section 5.3).

@@ -9,6 +9,7 @@ from deep_lst.utils.io import ExperimentPaths, default_sources
 MODEL_CLASSES = {
     "mlp": "MultiModalMLP",
     "transformer": "Transformer",
+    "patchtst": "PatchTST",
 }
 
 # Layout version of conf/train.yaml and of every config.yml written from it.
@@ -258,7 +259,8 @@ def experiment_name(config: dict, choices: dict) -> str:
 
 
 def validate_config(config: dict) -> None:
-    """Fail on an objective that the chosen data option cannot serve, before any data is read."""
+    """Fail on an objective that the chosen data option cannot serve, or on a lookback the
+    patched transformer cannot cut into patches, before any data is read."""
     keys = get_keys_from_config(split_views(config)["train"])
     prognostic_keys = keys["prognostic_keys"]
     diagnostic_keys = keys["diagnostic_keys"]
@@ -276,6 +278,16 @@ def validate_config(config: dict) -> None:
             raise ValueError(
                 f"objective.init_fill={objective['init_fill']} needs a diagnostic copy of every prognostic "
                 f"(data=full_joint); no diagnostic copy of {without_copy}"
+            )
+
+    model = config["model"]
+    if model["name"] == "patchtst":
+        lookback = config["window"]["lookback"]
+        patch_size = model["patch_size"]
+        if lookback % patch_size != 0:
+            raise ValueError(
+                f"model=patchtst needs a lookback that is a multiple of the patch size; got "
+                f"window.lookback={lookback}, model.patch_size={patch_size}"
             )
 
 
