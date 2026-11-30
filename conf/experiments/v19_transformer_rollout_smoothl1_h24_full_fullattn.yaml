@@ -1,0 +1,29 @@
+# @package _global_
+# Arm A1 of the patch series: the transformer of the reference run with full attention over
+# the window instead of the causal mask. The run name does not carry the attention, so the
+# tag does.
+#   python -m deep_lst.launch v19_transformer_rollout_smoothl1_h24_full_fullattn --dry-run
+defaults:
+  - override /model: transformer
+  - override /objective: rollout
+  - override /loss: smoothl1
+  - override /horizon: h24
+  - override /data: full
+
+_version: v19
+tag: fullattn
+
+# 1. model: what the tag names
+model:
+  attention: full
+
+# 2. training
+_spatial: mtg_new               # training selection
+_spatial_val: eval_mtg_new_val  # validation selection
+training:
+  batch_size: 128   # per GPU, four GPUs (conf/slurm/gpu_transformer.yaml)
+
+# 3. what deep_lst/launch.py submits
+launch:
+  stages: [train, infer, evaluate]
+  evals: [eval_mtg_new_val]

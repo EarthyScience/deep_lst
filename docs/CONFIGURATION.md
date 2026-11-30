@@ -28,7 +28,7 @@ section of the config and nothing else:
 | Group | Section it writes | Default | Options |
 |---|---|---|---|
 | `sources` | `sources` | `product` | `product` |
-| `model` | `model` | `mlp` | `mlp`, `transformer` |
+| `model` | `model` | `mlp` | `mlp`, `transformer`, `patchtst` |
 | `objective` | `objective` | `rollout` | `rollout`, `rollout_gated`, `rollout_always`, `diagnostic` |
 | `loss` | `objective.pointwise` | `smoothl1` | `smoothl1`, `mse`, `mae` |
 | `optim` | `optim` | `adamw_cosine` | `adamw_cosine` |
@@ -256,11 +256,11 @@ cache per selection.
 
 The architecture only. Nothing about the loss or the optimiser lives here.
 
-Keys of both backbones:
+Keys of every backbone:
 
-| Key | `mlp` | `transformer` | Meaning |
+| Key | `mlp` | `transformer`, `patchtst` | Meaning |
 |---|---|---|---|
-| `model.name` | `mlp` | `transformer` | the backbone |
+| `model.name` | `mlp` | `transformer`, `patchtst` | the backbone |
 | `model.dropout` | `0.005` | `0.005` | dropout probability |
 | `model.activation` | `gelu` | `gelu` | activation function: `gelu` or `relu` |
 | `model.static_encoding` | `integer` | `integer` | how class codes (LANDCOV, LWMASK, the ERA5 statics) enter the model: `integer` = as numbers, `embedding` = through a learnable embedding per variable |
@@ -285,6 +285,23 @@ Keys of `transformer`:
 | `model.attention` | `causal` | `causal`: a history token attends to its past only. `full`: every token attends to the whole window. The token that makes the prediction sees the whole window either way. |
 | `model.norm_first` | `false` | `true` normalises before attention and feed-forward instead of after |
 | `model.encoder_weights` | `None` | not read by any code |
+
+Keys of `patchtst`, the transformer with a patched lookback: every key of `transformer` with
+the same default, and
+
+| Key | Default | Meaning |
+|---|---|---|
+| `model.patch_size` | `6` | hours of the lookback that form one history token. `1` is one token per hour, as in `transformer`. |
+
+`window.lookback` has to be a multiple of `model.patch_size`; training refuses any other
+combination before it reads data. A lookback of 168 hours gives 28 history tokens instead of
+168. `model.attention` then acts on the patch tokens. The run name carries neither the lookback
+nor the patch size, so put both into `tag`:
+
+```
+python deep_lst/train.py model=patchtst objective=rollout loss=smoothl1 horizon=h24 data=full \
+    window.lookback=336 model.patch_size=6 tag=p6_lb336
+```
 
 ### 3.4 `objective`
 
@@ -575,7 +592,7 @@ several runs at once. Plain yaml, not a Hydra group. It has the keys of a launch
 
 One file per kind of job. `sbatch` holds `sbatch` options by their long names (`partition`,
 `gres`, `cpus-per-task`, `mem`, `time`, ...), `env` the environment variables set for the job
-(thread counts). `gpu_mlp` and `gpu_transformer` are the training profiles, `gpu_infer` and
+(thread counts). `gpu_mlp`, `gpu_transformer` and `gpu_patchtst` are the training profiles, `gpu_infer` and
 `cpu_infer` the inference profiles; `verif`, `verif_diurnal` and `evaluate` belong to the
 verify passes and `deep_lst/evaluate.py`; `analyse` is for the steps of an analysis that run
 no model (the profile of every step is named in the package of the analysis). `verif` has no memory of its own: it comes from

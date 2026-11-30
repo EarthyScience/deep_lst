@@ -1,0 +1,17 @@
+# Training of the patched transformer on one GPU. The keys under sbatch are sbatch options.
+# An A100 (80 GB): at batch 512 the arm with a lookback of 336 h needs 44 GB and does not fit
+# on an A40. The time covers 70 epochs of that arm (34 h measured) with a margin.
+sbatch:
+  partition: gpu
+  gres: gpu:A100:1
+  nodes: 1
+  cpus-per-task: 32
+  mem: 256G
+  time: "2-00:00:00"
+env:
+  OMP_NUM_THREADS: 1
+  MKL_NUM_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+  NUMEXPR_NUM_THREADS: 1
+  NCCL_DEBUG: INFO
+  TORCH_NCCL_BLOCKING_WAIT: 1

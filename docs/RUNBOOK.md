@@ -375,6 +375,30 @@ the experiment file. Since v18 the recipe (`window.lookback=168`, `model.static_
 deviation from it in `tag`. Measured: ~28 min/epoch transformer, ~8 min/epoch MLP (~7 h for
 70 epochs with the preload cache present).
 
+The patched transformer (`model=patchtst`) trains on one GPU at batch 512 with
+`conf/slurm/gpu_patchtst.yaml`, which asks for an A100 with 80 GB and two days. Its cost is set
+by the number of history tokens, `window.lookback / model.patch_size`. Measured on 2026-11-30
+at patch size 6, on 200 training steps after 60 warm-up steps and 50 validation steps:
+
+| `window.lookback` | History tokens | GPU | Training step | Peak GPU memory | 70 epochs |
+|---|---|---|---|---|---|
+| 24 | 4 | A100 80 GB | 0.31 s | 4 GB | 16 h |
+| 168 | 28 | A40 | 0.73 s | 22 GB | 38 h |
+| 336 | 56 | A100 80 GB | 0.65 s | 44 GB | 34 h |
+| 720 | 120 | A40, A100 80 GB | out of memory | above 77 GB | not possible |
+| 720, batch 256 | 120 | A100 80 GB | 0.65 s | 47 GB | 34 h |
+| 720, batch 128 | 120 | A100 80 GB | 0.41 s | 24 GB | 21 h |
+
+The time for 70 epochs is 70 x (2500 training steps + 500 validation steps). In every run the
+wait for the dataloader was below 1 % of the step, so the GPU sets the pace, also at four
+tokens. Memory grows by about 0.8 GB per history token: a lookback of 336 hours does not fit
+on an A40 (44 GB), and one of 720 hours fits on no single GPU at batch 512. With a smaller
+batch an epoch of 2500 steps sees fewer samples, so the run with a lookback of 720 hours
+trains on four GPUs with a batch of 128 each, with `conf/slurm/gpu_transformer.yaml`: the
+global batch and the samples per epoch stay those of the other runs. The preload cache
+does not depend on the lookback or on the model, so all of these runs read the cache of the
+selection.
+
 ### 5.4 Monitoring and learning curves
 
 - `squeue -u $USER`; job log in `scripts/out/`.

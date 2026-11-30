@@ -66,7 +66,7 @@ cluster, `deep_lst/launch.py` submits stages 2 to 5 as chained jobs
 |---|---|
 | `deep_lst/` | the package; its root holds the entry points for training, fine-tuning, inference, evaluation and analyses, the SLURM launcher and the Lightning module |
 | `deep_lst/dataset/` | loads the selected pixels of every store into memory once, then serves normalised lookback and horizon windows as batches |
-| `deep_lst/models/` | the MLP and transformer backbones, and the embedding of categorical static inputs they share |
+| `deep_lst/models/` | the MLP, transformer and patched-transformer backbones, and the embedding of categorical static inputs they share |
 | `deep_lst/inference/` | the forecast rollout of a trained run over an evaluation set, written to `forecast.zarr` |
 | `deep_lst/losses/` | training objectives: the autoregressive rollout loss and the losses for diagnostic targets |
 | `deep_lst/baselines/` | reference forecasts at the evaluation pixels: persistence, climatology, ERA5 and ERA5-Land |
