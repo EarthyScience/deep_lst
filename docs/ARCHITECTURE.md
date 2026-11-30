@@ -164,5 +164,7 @@ not from `develop`.
 - Job dies immediately with no log: `scripts/out/` does not exist.
 - Two different runs share one run directory as `version_0` and `version_1`: `_spatial`,
   `window.lookback` or `seed` were not put into `tag`.
-- The transformer at long lookback does not fit on one A40 at batch 512: 4 GPUs x 128.
+- The transformer at lookback 168 does not fit on one GPU at batch 512: on an A40 (44 GB)
+  batches of 512 and 256 run out of memory, 128 takes 32.5 GB. It trains on 4 GPUs x 128
+  (`docs/RUNBOOK.md`, section 5.3).
 - Inference or baseline jobs fail on memory settings: add `unset SLURM_MEM_PER_GPU SLURM_MEM_PER_CPU`.

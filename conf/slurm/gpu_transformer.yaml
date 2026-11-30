@@ -1,11 +1,14 @@
-# Training of the transformer on one GPU. The keys under sbatch are sbatch options.
+# Training of the transformer on four GPUs. The keys under sbatch are sbatch options.
+# One task per GPU: under srun, Lightning starts as many ranks as there are SLURM tasks, so
+# without ntasks-per-node the run uses one of the four GPUs. cpus-per-task is per rank.
 sbatch:
   partition: gpu
-  gres: gpu:1
+  gres: gpu:4
   nodes: 1
+  ntasks-per-node: 4
   cpus-per-task: 32
   mem: 256G
-  time: "28:00:00"
+  time: "72:00:00"
 env:
   OMP_NUM_THREADS: 1
   MKL_NUM_THREADS: 1

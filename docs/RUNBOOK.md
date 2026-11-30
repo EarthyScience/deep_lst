@@ -366,14 +366,20 @@ config of the experiment without running anything, and without the last two opti
 the run outside SLURM.
 
 The training profile is `conf/slurm/gpu_mlp.yaml` or `conf/slurm/gpu_transformer.yaml`, by the
-model of the run: one GPU, 32 CPUs, 256 GB. Conventions of the runs so far: global batch
-512 everywhere, the MLP on one GPU at 512, the transformer as DDP on 4 GPUs with per-rank batch
-128 (it does not fit on one A40 at long lookbacks). The latter needs a profile with
-`gres: gpu:4`, named under `slurm:` in the launch block, and `training: {batch_size: 128}` in
-the experiment file. Since v18 the recipe (`window.lookback=168`, `model.static_encoding=integer`,
+model of the run. The global batch is 512 for both models. The MLP trains on one GPU at 512
+(32 CPUs, 256 GB). The transformer trains on four GPUs with a batch of 128 each: its experiment
+file sets `training: {batch_size: 128}`, and its profile asks for four GPUs and one SLURM task
+per GPU (`ntasks-per-node: 4`, with 32 CPUs per task). The tasks matter: under `srun`,
+Lightning starts one rank per SLURM task, so four GPUs with a single task train on one GPU.
+One GPU is not enough for the transformer: on an A40 (44 GB) at lookback 168, batches of 512
+and 256 run out of GPU memory and a batch of 128 takes 32.5 GB.
+
+Since v18 the recipe (`window.lookback=168`, `model.static_encoding=integer`,
 `objective.terms.increment=0`, `training.max_epochs=70`) is the config default; encode any
-deviation from it in `tag`. Measured: ~28 min/epoch transformer, ~8 min/epoch MLP (~7 h for
-70 epochs with the preload cache present).
+deviation from it in `tag`. Measured: ~8 min/epoch for the MLP (~7 h for 70 epochs with the
+preload cache present). One rank of the transformer at batch 128 on an A40 takes 0.97 s per
+training step and 43 min per epoch (50 h for 70 epochs), and waits for the dataloader under
+1 % of the time.
 
 ### 5.4 Monitoring and learning curves
 
