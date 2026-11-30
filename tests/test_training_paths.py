@@ -85,8 +85,7 @@ def test_configured_stores_and_cache_preserve_samples_on_cold_and_warm_load(
     groups = {"data": dict(plain, variables=["LST"]), "computed": dict(plain, variables=["solar_zenith"])}
     write_statistics(paths.stats_zarr_path("seviri", "mtg_new"), groups)
     if not explicit_paths:
-        monkeypatch.setattr(dataset, "PATHS", paths)
-    original_paths = dataset.PATHS
+        monkeypatch.setattr(dataset, "ExperimentPaths", lambda: paths)
 
     split = dict(
         spatial="tiny",
@@ -113,7 +112,6 @@ def test_configured_stores_and_cache_preserve_samples_on_cold_and_warm_load(
             np.testing.assert_array_equal(data.indices[:, 1], dataset.STORE_EPOCH_OFFSET + np.array([2, 3]))
             torch.testing.assert_close(data[0]["seviri", "LST"].flatten(), expected)
     assert len(list(paths.preload_cache_root.glob("preload_tiny_*.pt"))) == 1
-    assert dataset.PATHS is original_paths
 
     if explicit_paths:  # the same store under a root of its own: read again, cached under another key
         changed_values = hourly_store.values.copy()
