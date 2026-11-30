@@ -8,9 +8,10 @@ and a launch block that says what is done with it:
       evals: [<eval>, ...]               # eval sets (conf/eval/), for infer and evaluate
       seeds: [42, 7, 23]                 # optional: replicates <run>_s<seed>
       slurm: {train: <profile>, infer: <profile>}   # optional, conf/slurm/
-      infer: {init_fill: gated}          # optional: inference with another init fill
       evaluate: {months: [1, 2, 3, 4]}   # optional: month windows on top of the eval set's
       analyses: [<analysis>, ...]        # analyses (conf/analyses/), for analyse
+      variants:                          # optional: the same run with other inputs, see below
+        <variant>: {overrides: [...], init_fill: gated}
 
     python -m deep_lst.launch <run> --dry-run
     python -m deep_lst.launch <run>
@@ -30,6 +31,22 @@ inference, evaluate for the verify passes; the steps of an analysis wait for the
 its eval set and for each other. A stage whose output exists is skipped: the run folder
 (train), forecast.zarr (infer), tables/scores.csv (evaluate), the output of a step (analyse).
 --dry-run prints every sbatch line and the number of jobs, and submits nothing.
+
+A variant is the inference of the same checkpoint with something changed: inputs overridden
+relative to the init time (`overrides`, deep_lst/dataset/overrides.py), or another init fill
+than the trained one (`init_fill`), or both. infer and evaluate run for the plain forecast and
+for every variant, on every eval set. A variant has the folder of an analysis, laid out like
+an eval folder, with the config of its inference next to the store:
+
+    experiments/<run>/version_0/results/analyses/<variant>/<eval>/
+        config.yml  forecast.zarr  verif/  scores/  tables/  plots/
+
+    variants:
+      soil_persist:
+        overrides:
+          - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+      gated:
+        init_fill: gated
 
 A campaign, conf/campaign/<name>.yaml, is for stages on runs that exist already, with or
 without an experiment file, or on several runs at once. It has the keys of a launch block and
@@ -52,7 +69,9 @@ exist yet, launch one run first and the others once its cache is written.
 """
 
 import argparse
+import copy
 import importlib
+import re
 import shlex
 import subprocess
 from dataclasses import dataclass, field
@@ -70,7 +89,9 @@ JOB_SCRIPT = "scripts/job.sh"
 LOG_DIR = "scripts/out"
 VERSION = "version_0"  # a launched run is the first version of its folder
 STAGES = ("train", "infer", "evaluate", "analyse")
-CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "infer", "evaluate", "analyses")
+CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "evaluate", "analyses", "variants")
+VARIANT_KEYS = ("overrides", "init_fill")  # what a variant may change in the inference
+INIT_FILLS = ("none", "gated", "always")
 INFER_PROFILE = "gpu_infer"
 # job name prefix -> module of the climpred verify passes, which share windows and memory
 VERIFY_PASSES = {"vinit": "verif_init", "vpix": "verif_pixel", "vanom": "verif_anom"}
@@ -151,6 +172,27 @@ def check_campaign(campaign, source="the campaign"):
     for analysis in campaign.get("analyses", []):
         if not (CONF_DIR / "analyses" / f"{analysis}.yaml").exists():
             raise ValueError(f"{source}: no analysis conf/analyses/{analysis}.yaml")
+    check_variants(campaign.get("variants") or {}, source)
+
+
+def check_variants(variants, source="the campaign"):
+    """The form of the variants block; what a run can serve is checked per run (check_variant)."""
+    for name, settings in variants.items():
+        where = f"{source}: variant {name}"
+        if not re.fullmatch(r"[a-z0-9_]+", str(name)):
+            raise ValueError(f"{where}: a variant is named in lower case letters, digits and underscores")
+        if (CONF_DIR / "analyses" / f"{name}.yaml").exists():
+            raise ValueError(f"{where}: this is the name of an analysis, whose folder the variant would share")
+        if not isinstance(settings, dict) or not settings:
+            raise ValueError(f"{where}: a variant names what it changes, one or more of {list(VARIANT_KEYS)}")
+        unknown = [key for key in settings if key not in VARIANT_KEYS]
+        if unknown:
+            raise ValueError(f"{where}: unknown keys {unknown}; known are {list(VARIANT_KEYS)}")
+        if "init_fill" in settings and settings["init_fill"] not in INIT_FILLS:
+            raise ValueError(f"{where}: init_fill must be one of {list(INIT_FILLS)}")
+        overrides = settings.get("overrides", [])
+        if not isinstance(overrides, list) or [entry for entry in overrides if not isinstance(entry, dict)]:
+            raise ValueError(f"{where}: overrides is a list of mappings (deep_lst/dataset/overrides.py)")
 
 
 def experiment_path(name):
@@ -228,12 +270,71 @@ def campaign_runs(campaign):
     return runs
 
 
-def trained_init_fill(run, paths):
-    """The init fill a run is trained with: from its experiment file, else from its saved config."""
+def run_config(run, paths):
+    """The training config of a run: from its experiment file, else its saved config."""
     if run.config is not None:
-        return run.config["objective"]["init_fill"]
+        return run.config
     saved = load_yaml(paths.experiment_dir(run.name) / VERSION / "config.yml")
-    return migrate_config(saved)["objective"]["init_fill"]
+    return migrate_config(saved)
+
+
+def check_variant(name, settings, config):
+    """Fail on a variant the run cannot serve: its overrides and its init fill against the
+    inputs and the objective of the run."""
+    trained_fill = config["objective"]["init_fill"]
+    init_fill = settings.get("init_fill", trained_fill)
+    if init_fill == "always" and trained_fill == "none":
+        raise ValueError(
+            f"variant {name}: init_fill=always needs a run trained with objective.init_fill gated or always"
+        )
+    as_inferred = copy.deepcopy(config)
+    as_inferred["overrides"] = settings.get("overrides", [])
+    as_inferred["objective"]["init_fill"] = init_fill
+    try:
+        validate_config(as_inferred)
+    except ValueError as error:
+        raise ValueError(f"variant {name}: {error}") from error
+
+
+def changes_the_forecast(settings, config):
+    """Whether a variant differs from the plain forecast of a run: it does not when all it
+    names is the init fill the run is trained with."""
+    if settings.get("overrides"):
+        return True
+    trained_fill = config["objective"]["init_fill"]
+    return settings.get("init_fill", trained_fill) != trained_fill
+
+
+def hydra_value(value):
+    """A value of a yaml file in the grammar of a Hydra override: {key:value}, [a,b], scalars."""
+    if isinstance(value, dict):
+        items = []
+        for key, item in value.items():
+            items.append(f"{hydra_value(key)}:{hydra_value(item)}")
+        return "{" + ",".join(items) + "}"
+    if isinstance(value, list):
+        items = []
+        for item in value:
+            items.append(hydra_value(item))
+        return "[" + ",".join(items) + "]"
+    if value is None:
+        return "null"
+    if isinstance(value, bool):
+        return str(value).lower()
+    text = str(value)
+    if not re.fullmatch(r"[A-Za-z0-9_.+-]+", text):
+        raise ValueError(f"{text!r} cannot be passed to the inference on a command line")
+    return text
+
+
+def variant_arguments(name, settings):
+    """What deep_lst/infer.py gets for a variant: its name and what it changes."""
+    arguments = [f"variant={name}"]
+    if settings.get("overrides"):
+        arguments.append(f"overrides={hydra_value(settings['overrides'])}")
+    if "init_fill" in settings:
+        arguments.append(f"init_fill={settings['init_fill']}")
+    return arguments
 
 
 def read_verification(eval_name):
@@ -261,11 +362,11 @@ def read_verification(eval_name):
 # --- the jobs of a campaign ---
 
 
-def evaluation_jobs(run_name, eval_name, infer_job, init_fill, months):
+def evaluation_jobs(run_name, eval_name, infer_job, variant, months):
     """The verify passes of one run on one eval set, and the evaluate job that waits for them.
 
-    init_fill: set for an inference whose init fill deviates from the trained one. The verify
-    passes then read forecast_<init_fill>.zarr; evaluate.py cannot do that yet and is left out.
+    variant: set for a variant of the inference; the passes and evaluate then read its store
+    and write next to it.
     """
     verification = read_verification(eval_name)
     after = []
@@ -273,9 +374,9 @@ def evaluation_jobs(run_name, eval_name, infer_job, init_fill, months):
         after = [infer_job.name]
     target = ["--experiment", run_name, "--eval_name", eval_name]
     label = f"{run_name}_{eval_name}"
-    if init_fill is not None:
-        target += ["--init_fill", init_fill]
-        label = f"{label}_{init_fill}"
+    if variant is not None:
+        target += ["--variant", variant]
+        label = f"{label}_{variant}"
     month_args = []
     if months:
         month_args = ["--months", *[str(month) for month in months]]
@@ -292,62 +393,74 @@ def evaluation_jobs(run_name, eval_name, infer_job, init_fill, months):
         command += ["--windows", "all", "--monthly"]
         jobs.append(Job(f"vpixm_{label}", "evaluate", "verif", command, after, verification["memory"]))
 
-    if init_fill is None:
-        verify_names = [job.name for job in jobs]
-        command = ["python3", "-m", "deep_lst.evaluate", *target, *month_args]
-        jobs.append(Job(f"eval_{label}", "evaluate", "evaluate", command, verify_names))
+    verify_names = [job.name for job in jobs]
+    command = ["python3", "-m", "deep_lst.evaluate", *target, *month_args]
+    jobs.append(Job(f"eval_{label}", "evaluate", "evaluate", command, verify_names))
     return jobs
 
 
 def plan_eval(run, eval_name, campaign, stages, overwrite, paths, train_job):
-    """Inference and evaluation jobs of one run on one eval set, and what is skipped."""
+    """Inference and evaluation jobs of one run on one eval set, and what is skipped: for the
+    plain forecast and for every variant of the campaign."""
+    has_run = train_job is not None or paths.experiment_dir(run.name).exists()
+    if not has_run:
+        return [], [f"{run.name} on {eval_name}: no trained run"]
+
+    jobs = []
+    skipped = []
+    for variant in [None, *(campaign.get("variants") or {})]:
+        forecast_jobs, forecast_skipped = plan_forecast(
+            run, eval_name, variant, campaign, stages, overwrite, paths, train_job
+        )
+        jobs.extend(forecast_jobs)
+        skipped.extend(forecast_skipped)
+    return jobs, skipped
+
+
+def plan_forecast(run, eval_name, variant, campaign, stages, overwrite, paths, train_job):
+    """Inference and evaluation jobs of one forecast of a run on an eval set: the plain one
+    (variant None) or a variant, which has its own folder."""
     jobs = []
     skipped = []
     what = f"{run.name} on {eval_name}"
-    has_run = train_job is not None or paths.experiment_dir(run.name).exists()
-    if not has_run:
-        skipped.append(f"{what}: no trained run")
-        return jobs, skipped
-
-    # an init fill that deviates from the trained one gets its own forecast store
-    init_fill = campaign.get("infer", {}).get("init_fill")
-    if init_fill is not None and init_fill == trained_init_fill(run, paths):
-        init_fill = None
-    suffix = ""
-    if init_fill is not None:
-        suffix = f"_{init_fill}"
-        what = f"{what} with init_fill {init_fill}"
-    results_dir = paths.results_dir(run.name, VERSION, eval_name)
-    has_forecast = (results_dir / f"forecast{suffix}.zarr").exists()
+    label = f"{run.name}_{eval_name}"
+    variant_settings = []
+    if variant is not None:
+        settings = campaign["variants"][variant]
+        config = run_config(run, paths)
+        check_variant(variant, settings, config)
+        what = f"{what}, variant {variant}"
+        label = f"{label}_{variant}"
+        if not changes_the_forecast(settings, config):
+            skipped.append(f"{what}: the same as the plain forecast")
+            return jobs, skipped
+        variant_settings = variant_arguments(variant, settings)
+    results_dir = paths.results_dir(run.name, VERSION, eval_name, variant)
+    has_forecast = (results_dir / "forecast.zarr").exists()
 
     infer_job = None
     if "infer" in stages:
         if has_forecast and not overwrite:
-            skipped.append(f"infer {what}: forecast{suffix}.zarr exists")
+            skipped.append(f"infer {what}: forecast.zarr exists")
         else:
             command = ["srun", "python3", "deep_lst/infer.py", f"eval={eval_name}", f"experiment={run.name}"]
-            if init_fill is not None:
-                command.append(f"init_fill={init_fill}")
+            command += variant_settings
             after = []
             if train_job is not None:
                 after = [train_job.name]
             profile = campaign.get("slurm", {}).get("infer", INFER_PROFILE)
-            infer_job = Job(f"infer_{run.name}_{eval_name}{suffix}", "infer", profile, command, after)
+            infer_job = Job(f"infer_{label}", "infer", profile, command, after)
             jobs.append(infer_job)
 
     if "evaluate" in stages:
         done_marker = results_dir / "tables" / "scores.csv"
-        if init_fill is not None:
-            done_marker = results_dir / f"verif{suffix}" / "by_init.nc"
         if infer_job is None and not has_forecast:
-            skipped.append(f"evaluate {what}: no forecast{suffix}.zarr")
+            skipped.append(f"evaluate {what}: no forecast.zarr")
         elif done_marker.exists() and not overwrite:
             skipped.append(f"evaluate {what}: {done_marker.parent.name}/{done_marker.name} exists")
         else:
             months = campaign.get("evaluate", {}).get("months")
-            jobs.extend(evaluation_jobs(run.name, eval_name, infer_job, init_fill, months))
-            if init_fill is not None:
-                skipped.append(f"evaluate.py {what}: it does not read an init-fill variant yet")
+            jobs.extend(evaluation_jobs(run.name, eval_name, infer_job, variant, months))
     return jobs, skipped
 
 

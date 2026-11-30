@@ -8,6 +8,7 @@ import torch
 from tensordict import TensorDict
 from torch.utils.data import Dataset
 
+from deep_lst.dataset.overrides import Window, apply_overrides, build_overrides
 from deep_lst.dataset.preload import PRELOAD_END_DAY, PRELOAD_START_DAY, preload_modalities
 from deep_lst.stores import T1H
 from deep_lst.utils import features
@@ -105,6 +106,7 @@ class MultimodalDataset(Dataset):
         horizon,
         computed_stats,
         quality_mask,
+        overrides=None,
     ):
         """
         columns: {modality: {leaf_key: (n_unique, n_hours, C) | (n_unique, C)}} preloaded in RAM,
@@ -116,6 +118,8 @@ class MultimodalDataset(Dataset):
         indices: (N, 2) array of (anchor_id, anchor_hour), time-major.
         lookback / horizon: {modality: int} window extents per modality.
         quality_mask: {modality: {field, se_max, target} | None} — NaN target where field > se_max.
+        overrides: {modality: [Override]} — inputs changed relative to the init time of the
+            sample (deep_lst/dataset/overrides.py); None or empty serves the stored inputs.
         """
         self.columns = columns
         self.inverse = inverse
@@ -128,6 +132,7 @@ class MultimodalDataset(Dataset):
         self.samples = len(self.indices)
         self.computed_stats = computed_stats
         self.quality_mask = quality_mask
+        self.overrides = overrides or {}
         print(
             f"Initialized MultimodalDataset with {self.samples} samples "
             f"({n_spatial} anchors × {self.samples // n_spatial} times, time-major)."
@@ -176,6 +181,9 @@ class MultimodalDataset(Dataset):
             channels = _to_named_channels(leaves, self.var_names[modality])
             self._add_computed(channels, modality, self.cell_lonlat[modality][row], hour, lookback, horizon)
             self._apply_quality_mask(channels, modality)
+            if modality in self.overrides:
+                window = Window(modality, row, int(hour), lookback, horizon)
+                apply_overrides(channels, self.overrides[modality], window)
             data[modality] = channels
 
         data["spatial_idx"] = torch.tensor(anchor_id, dtype=torch.long)
@@ -249,7 +257,9 @@ class MultimodalDataset(Dataset):
         cache_path = paths.preload_cache_path(fingerprint, spatial_name)
         if cache_path.exists():
             print(f"Loading preload cache {cache_path}")
-            return torch.load(cache_path, map_location="cpu", weights_only=False)
+            shared = torch.load(cache_path, map_location="cpu", weights_only=False)
+            shared["fingerprint"] = fingerprint  # key for what is derived from this preload
+            return shared
 
         shared = preload_modalities(
             sources, modality_ids, anchor, anchor_ids, paths, stats_spatial=stats_tag, num_workers=num_workers
@@ -260,6 +270,7 @@ class MultimodalDataset(Dataset):
         temporary_path = cache_path.with_suffix(".tmp")
         torch.save(shared, temporary_path)
         temporary_path.rename(cache_path)  # atomic-ish: never leaves a half-written cache behind
+        shared["fingerprint"] = fingerprint
         return shared
 
     @classmethod
@@ -292,6 +303,7 @@ class MultimodalDataset(Dataset):
             init_hours=kwargs.get("init_hours"),
         )
         n_spatial = len(shared["anchor_ids"])
+        overrides = build_overrides(kwargs.get("overrides"), shared, paths, kwargs)
         return cls(
             shared["columns"],
             shared["inverse"],
@@ -303,4 +315,5 @@ class MultimodalDataset(Dataset):
             horizon,
             computed_stats,
             quality_mask,
+            overrides,
         )

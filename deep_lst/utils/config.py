@@ -3,6 +3,7 @@ import importlib
 
 import torch
 
+from deep_lst.dataset.overrides import check_overrides
 from deep_lst.lit_module import LitModelModule
 from deep_lst.utils.io import ExperimentPaths, default_sources
 
@@ -79,12 +80,16 @@ def split_views(config: dict) -> dict[str, dict]:
     split's selection keys (spatial, stats_spatial, anchor, temporal, ...) and one block per
     modality with stores / load / transform from `sources`, lookback / horizon from `window`
     and the role lists from `features`. The modalities come in the order of `sources`, which
-    fixes the channel order of the packed tensors.
+    fixes the channel order of the packed tensors. A config with `overrides` hands them to
+    every view (deep_lst/dataset/overrides.py); without them a view has no such key.
     """
     window = config["window"]
+    overrides = config.get("overrides") or []
     views = {}
     for split_name in SPLIT_NAMES:
         view = copy.deepcopy(config["splits"][split_name])
+        if overrides:
+            view["overrides"] = copy.deepcopy(overrides)
         for modality, source in config["sources"].items():
             modality_view = copy.deepcopy(source)
             modality_view.pop("increment_vars", None)  # statistics only (compute_statistics.py)
@@ -263,6 +268,7 @@ def validate_config(config: dict) -> None:
     prognostic_keys = keys["prognostic_keys"]
     diagnostic_keys = keys["diagnostic_keys"]
     objective = config["objective"]
+    check_overrides(config)
 
     if objective["kind"] == "diagnostic":
         if prognostic_keys or not diagnostic_keys:

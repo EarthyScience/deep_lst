@@ -15,7 +15,13 @@ verification: null   # windows and memory of the verify passes; read by deep_lst
 best: true               # load best.ckpt instead of last.ckpt
 land_water_mask: true   # keep LANDCOV land classes 1-16; drop ocean (17) + water bodies (18)
 inference_horizon: 240
-init_fill: null
+
+# --- a variant of the inference: other inputs, or another init fill than the trained one ---
+# It is named, and writes to results/analyses/<variant>/<eval_name>/ of the run. Set by
+# deep_lst/launch.py from the `variants` of a campaign.
+variant: null
+overrides: []      # inputs changed relative to the init time (deep_lst/dataset/overrides.py)
+init_fill: null    # none | gated | always; null: as trained
 
 splits:
   test:

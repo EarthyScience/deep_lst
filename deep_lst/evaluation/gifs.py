@@ -39,6 +39,7 @@ from PIL import Image
 
 from deep_lst.utils.io import ExperimentPaths
 
+from .common import forecast_path, verification_dir
 from .derive import pixel_day_scores
 from .masks import MONTHLY_WINDOWS, WINDOW_LABELS
 from .plots import BASELINE_LABELS, MAP_LABELS, MAP_RC, _map_extent, draw_pixel_panels, map_scale
@@ -93,13 +94,13 @@ def build_parser():
 
 def day_fields(args):
     """Per-pixel scores by forecast day for the total window: scores/pixel_daily.nc."""
-    scores_dir = args.paths.verification_dir(args.experiment, args.version, args.eval_name, "scores")
+    scores_dir = verification_dir(args, "scores")
     pixel_daily = xr.open_dataset(scores_dir / "pixel_daily.nc", decode_timedelta=False)
     return pixel_daily.sel(window="all")
 
 
 def monthly_verif_path(args):
-    verif_dir = args.paths.verification_dir(args.experiment, args.version, args.eval_name, "verif")
+    verif_dir = verification_dir(args, "verif")
     return verif_dir / "by_pixel_monthly.nc"
 
 
@@ -114,7 +115,7 @@ def month_fields(args):
 
 def init_year(args):
     """Year of the forecast init times, for the month titles."""
-    store = xr.open_zarr(args.paths.forecast_path(args.experiment, args.version, args.eval_name))
+    store = xr.open_zarr(forecast_path(args))
     return int(store["init_time"].dt.year.min())
 
 
@@ -222,7 +223,7 @@ def main():
 
     fields = month_fields(args) if monthly else day_fields(args)
     year = init_year(args) if monthly else None
-    plots_dir = args.paths.verification_dir(args.experiment, args.version, args.eval_name, "plots")
+    plots_dir = verification_dir(args, "plots")
     path = gif_path(plots_dir, args.layout, over, args.variable, args.baseline, day)
     render_gif(fields, args.layout, over, args.variable, args.baseline, day, year, path, args.seconds)
 

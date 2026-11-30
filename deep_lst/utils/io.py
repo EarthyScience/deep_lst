@@ -139,16 +139,22 @@ class ExperimentPaths:
 
     # --- results paths ---
     # A run's results lie in its own folder, keyed by eval name:
-    # experiments/<experiment>/<version>/results/<eval_name>/. results_root holds the output
-    # that belongs to no single run (exploration, analyses across runs).
+    # experiments/<experiment>/<version>/results/<eval_name>/. A variant of the inference
+    # (other inputs, another init fill; deep_lst/launch.py) has a folder of the same layout,
+    # results/analyses/<variant>/<eval_name>/. results_root holds the output that belongs to
+    # no single run (exploration, analyses across runs).
 
     results_root: Path = field(default_factory=lambda: Path("./results"))
 
-    def results_dir(self, experiment: str, version: str, eval_name: str) -> Path:
+    def results_dir(self, experiment: str, version: str, eval_name: str, variant: str | None = None) -> Path:
+        """Results of a run on one eval set: forecast.zarr, verif, scores, tables, plots. With a
+        variant, the folder of that variant of the inference on the eval set."""
+        if variant is not None:
+            return self.analysis_dir(experiment, version, variant, eval_name)
         return self.experiment_root / experiment / version / "results" / eval_name
 
-    def forecast_path(self, experiment: str, version: str, eval_name: str, suffix: str = "") -> Path:
-        path = self.results_dir(experiment, version, eval_name) / f"forecast{suffix}.zarr"
+    def forecast_path(self, experiment: str, version: str, eval_name: str, variant: str | None = None) -> Path:
+        path = self.results_dir(experiment, version, eval_name, variant) / "forecast.zarr"
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -159,13 +165,16 @@ class ExperimentPaths:
 
     def analysis_dir(self, experiment: str, version: str, analysis: str, eval_name: str) -> Path:
         """Folder of one analysis of a run on one eval set (deep_lst/analyses/<analysis>): its own
-        forecast stores, products and figures. Not created here."""
+        forecast stores, products and figures. A variant of the inference lies in the same place
+        under its own name (results_dir). Not created here."""
         return self.experiment_root / experiment / version / "results" / "analyses" / analysis / eval_name
 
-    def verification_dir(self, experiment: str, version: str, eval_name: str, kind: str) -> Path:
+    def verification_dir(
+        self, experiment: str, version: str, eval_name: str, kind: str, variant: str | None = None
+    ) -> Path:
         """Climpred-verification artifacts next to the forecast store.
         kind: verif (raw mse+counts from the slurm scripts) | scores (derived ncs) | tables."""
-        d = self.results_dir(experiment, version, eval_name) / kind
+        d = self.results_dir(experiment, version, eval_name, variant) / kind
         d.mkdir(parents=True, exist_ok=True)
         return d
 
