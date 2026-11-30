@@ -14,9 +14,10 @@ The rule for all of it: an experiment is a file that composes in
 ## 1. Decisions
 
 - **Two reference runs, both new (v19):** one MLP and one transformer, trained on the current
-  product stores with the v18 settings, one GPU each. The transformer keeps a batch of 512 on
-  its one GPU. The model of the submitted manuscript is replaced. No switch for the
-  hour-of-day encoding of older checkpoints is built.
+  product stores with the v18 settings. The MLP trains on one GPU. The transformer trains on
+  four GPUs with a batch of 128 each: on one A40 it runs out of memory at a batch of 512 and
+  of 256 (measured 2026-11-30). The model of the submitted manuscript is replaced. No switch
+  for the hour-of-day encoding of older checkpoints is built.
 - **The MLP is the base of every experiment** that is not about the transformer itself
   (it trains in about 7 hours). The only transformer experiments are the patch series. The
   diagnostic model is an MLP first.
@@ -97,11 +98,13 @@ and init hour. Every arm is scored on the samples of the reference arm.
 | Reference transformer, patch arm A0 | train | *v19_transformer_rollout_smoothl1_h24_full* | S1 |
 | ERA5 control without `tcc` | train | *v19_mlp_rollout_smoothl1_h24_full_notcc* | S1 |
 | No ERA5-Land inputs (B1) | train | MLP with `conf/data/noera5land.yaml` | S1 |
-| Diagnostic model (C2) | train | MLP with `conf/data/full_lstdiag.yaml`, `conf/objective/diagnostic.yaml` | S1 |
+| Diagnostic model (C2): forcing history and LST history | train | MLP with `conf/data/full_lstdiag.yaml`, `conf/objective/diagnostic.yaml` | S1 |
+| Diagnostic model without LST history | train | the same with the tag *nohist* | S1 |
 | Input importance (X1) | analysis | `deep_lst/analyses/sensitivity` on the reference MLP | S1 |
 | Patch arms A1, B024, B168, B336, B720 (C3) | train | five files, campaign *patch_lookback* | S2 |
 | Soil (B2) and FVC (D1) held at init | variant | campaign *review_inputs* | S3 |
 | Climatological or masked init state (C1) | variant | campaign *review_inputs* | S5 |
+| Forcing replaced by its climatology (reviewer 2, point 2b) | variant | campaign *review_inputs* | S5 |
 | 3-hourly forcing, arms A and A' (A1) | variant | campaign *forecast_forcing*, on the run without `tcc` | S6 |
 | IFS forcing, arm B, and its baselines (A3, A4) | variant | campaign *forecast_forcing* | S8 |
 | Fine-tuning on IFS, arms C, D, E | finetune | three files | S9 |
@@ -123,21 +126,30 @@ fails, the session stops and reports.
 colleague.
 
 **S1. Reference runs.** Experiment files for the first five rows of the register. The
-reference MLP is also rolled out on the three regions, for S11. The transformer trains on one
-GPU with a batch of 512. Earlier transformer runs used four GPUs with a batch of 128 each and
-took 26 to 50 hours; `conf/slurm/gpu_transformer.yaml` allows 28 hours. The run on one GPU is
-expected to exceed that several times, so the launcher gets a restart that continues in
-`version_0` (today it skips a run whose folder exists). A smoke run measures the step time
-first and gives the number of restarts.
+reference MLP is also rolled out on the three regions, for S11. The transformer profile
+`conf/slurm/gpu_transformer.yaml` asks for four GPUs and one SLURM task per GPU. The tasks
+matter: under `srun` Lightning starts one rank per task, so the earlier transformer runs, which
+asked for four GPUs and one task, trained on one GPU with a batch of 128. Four ranks were
+checked on 2026-11-30: 0.47 s per step on A100s, about 24 hours for 70 epochs. No restart is
+built into the launcher: the GPU partition allows seven days, so the time limit of the profile
+is enough. A node failure means starting a run again.
+State 2026-11-30: merged into `clean_develop`. No run is launched yet.
 
 **S2. Patched transformer.** The model package, its tests and its config as the patch prompt
-specifies, a SLURM profile, five experiment files and the campaign. The smoke table per arm
-(step time, memory, sample counts) comes before any launch. Needs S1 only.
+specifies, a SLURM profile, five experiment files and the campaign. Measured before any
+launch: the patched arms train on one A100 (the lookback of 336 hours needs 44 GB at a batch
+of 512); the lookback of 720 hours fits on no single GPU and trains on four GPUs like the
+transformer. Validation and test samples are the same for every lookback; only the first
+training start shifts.
+State 2026-11-30: merged into `clean_develop`. No run is launched yet.
 
-**S3. Overrides and variants.** Blocks 1 and 3 with mode *persist_init*. The suffix of an
-inference with another init fill is replaced by a variant; this also lets `deep_lst/evaluate.py`
-read such an inference, which it cannot today.
-Gate: with no override, the forecast store of an existing run is reproduced exactly.
+**S3. Overrides and variants.** Blocks 1 and 3: `deep_lst/dataset/overrides.py` with the modes
+`persist_init` and `source` (the interface of a forcing source, no source yet), the `variants`
+block of a campaign in `deep_lst/launch.py`, and `conf/campaign/review_inputs.yaml`. An
+inference with another init fill is a variant; its file suffix is gone, and
+`deep_lst/evaluate.py` reads a variant like a plain forecast.
+Gate, passed: with no override the forecast of an existing run is bitwise the same as before.
+State 2026-11-30: merged into `clean_develop`.
 
 **S4. Sample set of the IFS arms, and compare.** A new eval set for July and August 2024
 (inits 00 and 12 UTC, 144 h) with its temporal index file. Baselines are found through the
@@ -146,9 +158,12 @@ spatial selection instead of the eval name, so the new set shares those of
 item A4 drops the ERA5-Land skin temperature). Block 4.
 Gate: the reference on the new eval set equals the same inits and leads of its full-year store.
 
-**S5. Init-state variants.** Modes *climatology* and *mask*, from the smoothed climatology of
-`deep_lst/baselines/climatology.py`, normalised with the statistics of the run. The state also
-supplies the stored observations: the true init observation must still reach the store.
+**S5. Climatology variants.** For the state: modes *climatology* and *mask*, from the smoothed
+climatology of `deep_lst/baselines/climatology.py`, normalised with the statistics of the run.
+The state also supplies the stored observations: the true init observation must still reach
+the store. For the forcing: after init, every ERA5 and ERA5-Land input is replaced by its
+hourly climatology. These climatologies do not exist yet and are built here, per cell, from the
+years before the test year.
 
 **S6. 3-hourly forcing.** The aggregation and disaggregation functions with their tests, and
 mode *source* for a series on valid time. Arm A' degrades every variable that arm B takes from
@@ -203,3 +218,5 @@ stop of S6. S2 fits wherever a session is free. Then S11, S9, S12.
 ## 7. Open decisions
 
 1. Buffer of the generalisation run: 250 km outside the regions, or a smaller one inside (S11).
+2. Whether the diagnostic model without LST history is trained as well. The decided diagnostic
+   model keeps the LST history; reviewer 2 describes a model without past LST.
