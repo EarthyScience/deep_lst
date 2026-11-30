@@ -76,9 +76,11 @@ Here the LST store is read from the separate directory and all other stores from
 `product_root`. A null entry explicitly selects the common root. The store names of every
 modality are in `conf/sources/product.yaml` (section 3.1).
 
-If `preload_cache_root` is unset, the cache uses `DEEP_LST_CACHE_ROOT` when nonempty,
-otherwise `<preload_cache_parent>/<user>/tmp`. The login name is used when `USER` is unset
-or empty. Relative paths are resolved from the working directory.
+Set `preload_cache_root` in the paths config or override it on the command line.
+The BGC default is `./cache`. The previous per-user scratch directory and
+`DEEP_LST_CACHE_ROOT` are no longer selected automatically. To keep using an existing
+product-store cache, set `preload_cache_root` to its directory. Relative paths start at
+the working directory.
 
 ```
 uv run python deep_lst/train.py paths=local
