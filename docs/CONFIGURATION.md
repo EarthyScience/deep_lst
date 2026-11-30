@@ -58,9 +58,12 @@ be edited.
 
 ### Data and cache paths
 
-`conf/paths.yaml` is the shared file for the data and preload-cache locations. Training,
-fine-tuning, inference, sensitivity, statistics and baseline generation read it from the
-current checkout. `product_root` is the common directory of the stores; every store is read
+Training, fine-tuning, inference, sensitivity, statistics and baseline generation select
+a paths profile. The default `paths=bgc` reads the site settings from `conf/paths.yaml`.
+Use `paths=local` for stores under `./data` and a separate cache at `./cache/local`.
+The baseline script uses `--paths local`.
+
+`product_root` is the common directory of the stores; every store is read
 from `<product_root>/<store name>.zarr`. Add an entry to `store_roots` for a store that lives
 elsewhere:
 
@@ -78,6 +81,7 @@ otherwise `<preload_cache_parent>/<user>/tmp`. The login name is used when `USER
 or empty. Relative paths are resolved from the working directory.
 
 ```
+uv run python deep_lst/train.py paths=local
 uv run python deep_lst/train.py paths.product_root=/data/stores paths.preload_cache_root=/scratch/deep_lst-cache
 uv run python scripts/assets/compute_statistics.py modality=seviri +paths.store_roots.seviri_product_hourly_lst=/data/other
 ```

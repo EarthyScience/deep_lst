@@ -1,5 +1,7 @@
 """The statistics script and the baselines with the configured stores and store roots."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from omegaconf import OmegaConf
@@ -9,7 +11,7 @@ from deep_lst.baselines.era5land import Era5LandExtractor
 from deep_lst.stores import T1H, CubeReader
 from deep_lst.utils.io import ExperimentPaths, load_computed_stats, load_inc_variances
 from deep_lst.utils.statistics import read_variable_statistics
-from scripts.assets import compute_statistics
+from scripts.assets import compute_statistics, run_baselines
 
 
 class TinyLSTReader(CubeReader):
@@ -95,3 +97,11 @@ def test_baseline_attributes_come_from_the_variable_table():
     assert extractor._metadata_attrs("unlisted") == dict(
         variable="unlisted", units="", long_name="unlisted", test_year="2024"
     )
+
+
+def test_baselines_read_the_selected_paths_profile():
+    config = run_baselines.build_config("gobabeb", "local")
+    paths = ExperimentPaths.from_config(config["paths"])
+    assert paths.product_root == Path("data")
+    assert paths.preload_cache_root == Path("cache/local")
+    assert config["test_dataset"]["spatial"] == "eval_gobabeb"
