@@ -8,7 +8,9 @@ Covered:
   - the jobs of a campaign on a new run, and their dependencies
   - inference and evaluation of an existing run without an experiment file
   - stages whose output exists are skipped
-  - seed replicates, month windows and an init fill that deviates from the trained one
+  - seed replicates and month windows
+  - variants: their own inference and evaluation jobs and folder, what reaches infer.py, a
+    variant that changes nothing, variants a run cannot serve, the form of the block
   - every conf/analyses/<name>.yaml has a package the launcher can use, and the jobs of the
     stage analyse: one per step, behind the inference on the eval set of the analysis
 """
@@ -17,6 +19,8 @@ import importlib
 from pathlib import Path
 
 import pytest
+from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
 
 from deep_lst import launch
 from deep_lst.evaluation.masks import MASKS
@@ -40,11 +44,11 @@ def new_run_campaign():
     return {"stages": list(ALL_STAGES), "runs": [EXAMPLE], "evals": [HOLDOUT, "train_mtg_new"]}
 
 
-def existing_run(paths, name):
+def existing_run(paths, name, fixture="config_v1_default.yml"):
     """A trained run without an experiment file: its folder with a saved config."""
     version_dir = paths.experiment_dir(name) / launch.VERSION
     version_dir.mkdir(parents=True)
-    saved_config = (FIXTURE_DIR / "config_v1_default.yml").read_text()
+    saved_config = (FIXTURE_DIR / fixture).read_text()
     (version_dir / "config.yml").write_text(saved_config)
     (paths.results_dir(name, launch.VERSION, HOLDOUT) / "forecast.zarr").mkdir(parents=True)
 
@@ -79,6 +83,13 @@ def test_campaign_file_names_what_the_launcher_can_use(name):
         assert (CONF_DIR / "slurm" / f"{profile}.yaml").exists()
     for analysis in campaign.get("analyses", []):
         assert analysis in ANALYSES
+    # a variant is checked against every run of the campaign that has an experiment file
+    for run_name in campaign["runs"]:
+        if not launch.experiment_path(run_name).exists():
+            continue
+        config = launch.compose_experiment(run_name)[0]
+        for variant, settings in campaign.get("variants", {}).items():
+            launch.check_variant(variant, settings, config)
 
 
 @pytest.mark.parametrize("name", ANALYSES)
@@ -271,27 +282,135 @@ def test_months_reach_the_climpred_passes_and_evaluate(paths):
     assert "--months" not in by_name[f"vdiur_old_run_{HOLDOUT}"].command
 
 
-def test_deviating_init_fill_gets_its_own_store_and_no_evaluate(paths):
-    existing_run(paths, "old_run")  # trained with init_fill none
-    campaign = {"stages": ["infer", "evaluate"], "runs": ["old_run"], "evals": [HOLDOUT]}
-    campaign["infer"] = {"init_fill": "gated"}
+# ── variants ──────────────────────────────────────────────────────────────────
+
+SOIL_OVERRIDES = [{"modality": "era5_land", "variables": ["stl1", "stl2", "swvl1", "swvl2"], "mode": "persist_init"}]
+
+
+def variant_campaign(variants):
+    return {"stages": ["infer", "evaluate"], "runs": ["old_run"], "evals": [HOLDOUT], "variants": variants}
+
+
+def test_variant_gets_its_own_inference_and_evaluation(paths):
+    existing_run(paths, "old_run")  # with the plain forecast on the holdout
+    campaign = variant_campaign({"soil_persist": {"overrides": SOIL_OVERRIDES}})
+
+    jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+
+    assert skipped == [f"infer old_run on {HOLDOUT}: forecast.zarr exists"]
+    by_name = {job.name: job for job in jobs}
+    label = f"old_run_{HOLDOUT}_soil_persist"
+    infer = by_name[f"infer_{label}"]
+    assert infer.after == []
+    assert infer.command == [
+        "srun",
+        "python3",
+        "deep_lst/infer.py",
+        f"eval={HOLDOUT}",
+        "experiment=old_run",
+        "variant=soil_persist",
+        "overrides=[{modality:era5_land,variables:[stl1,stl2,swvl1,swvl2],mode:persist_init}]",
+    ]
+    verify_init = by_name[f"vinit_{label}"]
+    assert verify_init.after == [infer.name]
+    assert verify_init.command[3:9] == ["--experiment", "old_run", "--eval_name", HOLDOUT, "--variant", "soil_persist"]
+    evaluate = by_name[f"eval_{label}"]
+    assert evaluate.command[-2:] == ["--variant", "soil_persist"]
+    assert evaluate.after == [f"{prefix}_{label}" for prefix in ("vinit", "vpix", "vanom", "vdiur")]
+    # the plain forecast is evaluated next to it, as without variants
+    assert "--variant" not in by_name[f"eval_old_run_{HOLDOUT}"].command
+
+
+def test_what_the_launcher_passes_is_what_the_inference_composes():
+    variants = {"soil_persist": {"overrides": SOIL_OVERRIDES, "init_fill": "gated"}}
+    arguments = launch.variant_arguments("soil_persist", variants["soil_persist"])
+
+    with initialize_config_dir(config_dir=str(CONF_DIR), version_base="1.3"):
+        cfg = compose(config_name="infer", overrides=[f"eval={HOLDOUT}", "experiment=old_run", *arguments])
+
+    assert cfg.variant == "soil_persist"
+    assert OmegaConf.to_container(cfg.overrides) == SOIL_OVERRIDES
+    assert cfg.init_fill == "gated"
+    with pytest.raises(ValueError, match="command line"):
+        launch.hydra_value([{"modality": "era5 land"}])
+
+
+def test_finished_variant_is_skipped_in_its_own_folder(paths):
+    existing_run(paths, "old_run")
+    variant_dir = paths.results_dir("old_run", launch.VERSION, HOLDOUT, "soil_persist")
+    assert variant_dir == paths.analysis_dir("old_run", launch.VERSION, "soil_persist", HOLDOUT)
+    (variant_dir / "forecast.zarr").mkdir(parents=True)
+    campaign = variant_campaign({"soil_persist": {"overrides": SOIL_OVERRIDES}})
 
     jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
 
     names = [job.name for job in jobs]
-    infer = jobs[0]
-    assert infer.name == f"infer_old_run_{HOLDOUT}_gated"
-    assert infer.command[-1] == "init_fill=gated"
-    verify_init = jobs[1]
-    assert verify_init.name == f"vinit_old_run_{HOLDOUT}_gated"
-    assert verify_init.command[7:9] == ["--init_fill", "gated"]
-    assert not [name for name in names if name.startswith("eval_")]
-    assert len(skipped) == 1
+    assert f"infer_old_run_{HOLDOUT}_soil_persist" not in names
+    assert f"infer old_run on {HOLDOUT}, variant soil_persist: forecast.zarr exists" in skipped
+    assert f"eval_old_run_{HOLDOUT}_soil_persist" in names
 
-    campaign["infer"] = {"init_fill": "none"}  # the trained fill: the canonical store
+    (variant_dir / "tables").mkdir()
+    (variant_dir / "tables" / "scores.csv").touch()
     jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
-    assert skipped == [f"infer old_run on {HOLDOUT}: forecast.zarr exists"]
-    assert f"eval_old_run_{HOLDOUT}" in [job.name for job in jobs]
+    assert not [job.name for job in jobs if job.name.endswith("soil_persist")]
+    assert f"evaluate old_run on {HOLDOUT}, variant soil_persist: tables/scores.csv exists" in skipped
+
+
+def test_another_init_fill_is_a_variant(paths):
+    existing_run(paths, "old_run", "config_v1_mlp_gated.yml")  # trained with init_fill gated
+    campaign = variant_campaign({"unfilled": {"init_fill": "none"}, "as_trained": {"init_fill": "gated"}})
+
+    jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+
+    by_name = {job.name: job for job in jobs}
+    infer = by_name[f"infer_old_run_{HOLDOUT}_unfilled"]
+    assert infer.command[-2:] == ["variant=unfilled", "init_fill=none"]
+    assert f"eval_old_run_{HOLDOUT}_unfilled" in by_name
+    # the trained fill is the plain forecast: no second store of it
+    assert f"old_run on {HOLDOUT}, variant as_trained: the same as the plain forecast" in skipped
+    assert not [name for name in by_name if name.endswith("as_trained")]
+
+
+@pytest.mark.parametrize(
+    "settings, message",
+    [
+        ({"init_fill": "gated"}, "needs a diagnostic copy"),  # the run has no diagnostic copy of LST
+        ({"init_fill": "always"}, "needs a run trained with"),
+        ({"overrides": [{"modality": "seviri", "variables": ["LST"], "mode": "persist_init"}]}, "state of the model"),
+        ({"overrides": [{"modality": "era5", "variables": ["skt"], "mode": "persist_init"}]}, "not read from a store"),
+    ],
+)
+def test_variant_the_run_cannot_serve_is_refused(paths, settings, message):
+    existing_run(paths, "old_run")  # trained with init_fill none, LST prognostic only
+    campaign = variant_campaign({"changed": settings})
+
+    with pytest.raises(ValueError, match=f"variant changed: .*{message}"):
+        launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+
+
+@pytest.mark.parametrize(
+    "variants, message",
+    [
+        ({"drought": {"init_fill": "gated"}}, "name of an analysis"),
+        ({"Soil-Persist": {"init_fill": "gated"}}, "lower case"),
+        ({"soil_persist": {}}, "names what it changes"),
+        ({"soil_persist": SOIL_OVERRIDES}, "names what it changes"),
+        ({"soil_persist": {"horizon": 144}}, "unknown keys"),
+        ({"soil_persist": {"init_fill": "sometimes"}}, "init_fill must be one of"),
+        ({"soil_persist": {"overrides": {"modality": "era5_land"}}}, "list of mappings"),
+    ],
+)
+def test_malformed_variants_block_is_refused(variants, message):
+    with pytest.raises(ValueError, match=message):
+        launch.check_campaign(variant_campaign(variants))
+
+
+def test_init_fill_is_no_key_of_the_inference_any_more():
+    campaign = variant_campaign({})
+    campaign["infer"] = {"init_fill": "gated"}
+
+    with pytest.raises(ValueError, match="unknown keys"):
+        launch.check_campaign(campaign)
 
 
 # ── the stage analyse ─────────────────────────────────────────────────────────

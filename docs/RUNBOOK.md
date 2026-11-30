@@ -63,7 +63,7 @@ and SLURM launchers). The directories below are gitignored and have to be set up
 |---|---|---|
 | `assets/` | index files, normalisation statistics, baselines (section 4) | **provided by the maintainer on request**, or computed (statistics, baselines) |
 | `scripts/out/` | SLURM job logs | create it yourself; SLURM does not create it and jobs die silently without it |
-| `experiments/` | per-run outputs: config, metrics, checkpoints; under `<run>/<version>/results/<eval>/` the forecasts, verification, tables and plots of that run | created by training, inference and evaluation |
+| `experiments/` | per-run outputs: config, metrics, checkpoints; under `<run>/<version>/results/<eval>/` the forecasts, verification, tables and plots of that run, under `<run>/<version>/results/analyses/` its analyses and the variants of its inference | created by training, inference and evaluation |
 | `results/` | output that belongs to no single run: exploration and analyses across runs | created by the exploration and analysis scripts |
 | `wandb/` | local W&B run files | created by training |
 
@@ -299,7 +299,7 @@ Optional keys of the launch block:
 |---|---|
 | `seeds: [42, 7]` | the run is trained once per seed; a seed other than the run's own gives the replicate `<run>_s<seed>` |
 | `slurm: {train: <profile>, infer: <profile>}` | profiles other than the defaults (`gpu_<model>` for the training, `gpu_infer` for the inference) |
-| `infer: {init_fill: <value>}` | inference with an init fill other than the trained one (section 5.7) |
+| `variants: {<variant>: {...}}` | the same run with inputs changed relative to the forecast start, or with another init fill (section 5.9) |
 | `evaluate: {months: [1, 2, 3, 4]}` | verification windows for these months, on top of the windows of the evaluation set |
 | `analyses: [<analysis>]` | with the stage `analyse`: analyses of the run (section 5.8) |
 
@@ -433,7 +433,8 @@ For the launcher this is the stage `infer`: one job per run and evaluation set w
 `conf/slurm/gpu_infer.yaml` (1 GPU, 32 CPUs, 256 GB, 8 h), started with the defaults of
 `conf/infer.yaml`. `conf/slurm/cpu_infer.yaml` runs the MLP on a CPU node when the GPU queue is
 deep; name it under `slurm:` in the launch block.
-Output: `experiments/<run>/<version>/results/<eval>/forecast.zarr`. The inference preload
+Output: `experiments/<run>/<version>/results/<eval>/forecast.zarr`; a variant of the inference
+writes to a folder of its own (section 5.9). The inference preload
 cache is keyed on the evaluation set, so the first job per set builds it (same race caveat as
 training). Use a validation-period evaluation set for model selection and keep the test-year
 sets for final numbers.
@@ -516,10 +517,8 @@ on; off = drivers only), hidden from t0+1 on because it is never carried.
   inference (`init_fill` in `conf/infer.yaml`, null = as trained) the nowcast is the analysis for
   such models and the history nowcast (the lead-1 diagnostic one hour early) for any other joint
   model, which allows `gated` without retraining; `always` needs the analysis. An inference whose
-  `init_fill` deviates from the trained one writes `forecast_<init_fill>.zarr`, verified with
-  `--init_fill <value>` (outputs in `<kind>_<value>`). In a launch block: `infer: {init_fill: <value>}`;
-  the verify passes follow, but `deep_lst/evaluate.py` does not read such a store yet, so the
-  launcher leaves the evaluation job out.
+  `init_fill` deviates from the trained one is a variant of the run's forecast, with a name and
+  a folder of its own (section 5.9).
 
 Every rollout store written since 2026-10-23 has a uniform lead axis 0..H: lead 0 holds the state
 the rollout started from (`LST_pred`), the init observation (`LST_obs`), the nowcast (`LST_diag_pred`,
@@ -570,3 +569,36 @@ Figures and tables over several runs, for example seeds, are not launched; for t
 python -m deep_lst.analyses.sensitivity.figures --experiment <run> <run> --eval_name <eval>
 python -m deep_lst.analyses.sensitivity.summarise_runs --experiments <run> <run> --eval_name <eval> --out <file>.csv
 ```
+
+### 5.9 Variants of the inference
+
+A variant is the forecast of the same checkpoint with something changed: inputs held at
+their value at the forecast start or taken from another source (`overrides`), or another
+init fill than the trained one (`init_fill`). It needs no new code and no training. It is
+written under `variants:` in the launch block of an experiment or in a campaign
+(`docs/CONFIGURATION.md`, sections 2.6 and 8.2):
+
+```yaml
+stages: [infer, evaluate]
+runs: [<run>]
+evals: [<eval>]
+variants:
+  soil_persist:
+    overrides:
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+```
+
+The stages `infer` and `evaluate` then run for the plain forecast and for every variant, on
+every evaluation set. A variant has the folder of an analysis, laid out like the folder of an
+evaluation set, so the verification and every figure and table exist for it as well:
+
+```
+experiments/<run>/<version>/results/analyses/<variant>/<eval>/
+    config.yml  forecast.zarr  verif/  scores/  tables/  plots/
+```
+
+`config.yml` is the resolved config of the inference of the variant. The jobs carry the
+variant in their name (`infer_<run>_<eval>_<variant>`), a stage whose output exists in the
+folder of the variant is skipped. By hand, a variant is `variant=<name>` with `overrides=...`
+or `init_fill=...` for `deep_lst/infer.py`, and `--variant <name>` for the verify passes and
+`deep_lst/evaluate.py`. `conf/campaign/review_inputs.yaml` is an example.

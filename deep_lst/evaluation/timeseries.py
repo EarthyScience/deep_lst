@@ -14,7 +14,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from .common import baseline_files, lookback_hours, nearest_pixel, verification_dir
+from .common import baseline_files, forecast_path, lookback_hours, nearest_pixel, verification_dir
 from .cubes import attach_coverage, obs_series, prepare_initialised, series_at_pixel
 from .plots import REGIME_COLUMNS, SITE_STYLES, _day_positions, plot_pixel_forecast, plot_regime_days, plot_site
 from .stats import select_clear_lookback_init, select_example_pixel, select_init, select_regime_pixels
@@ -24,7 +24,7 @@ EXAMPLE_INIT_HOUR = 0  # UTC: every drawn forecast day then spans the valid hour
 
 def plot_site_forecasts(args, plots_dir):
     spatial = args.paths.baseline_spatial(args.eval_name)
-    forecast = xr.open_dataset(args.paths.forecast_path(args.experiment, args.version, args.eval_name))
+    forecast = xr.open_dataset(forecast_path(args))
     initilised = prepare_initialised(forecast)
     obs = obs_series(forecast)
     climatology_series = xr.open_dataset(baseline_files(args.paths, spatial)["clim_smooth"])
@@ -66,7 +66,7 @@ def plot_regime_forecasts(args, plots_dir, days=(1, 10)):
     drawn days are completely forecast and observed. Only the chosen pixels are read
     from the store, so this stays cheap next to the site figure."""
     spatial = args.paths.baseline_spatial(args.eval_name)
-    forecast = xr.open_dataset(args.paths.forecast_path(args.experiment, args.version, args.eval_name))
+    forecast = xr.open_dataset(forecast_path(args))
     pixel_daily = xr.open_dataset(verification_dir(args, "scores") / "pixel_daily.nc")
     pixels = select_regime_pixels(pixel_daily, day=days[-1])
 
@@ -132,7 +132,7 @@ def plot_example_forecasts(args, plots_dir):
     or not); the init is chosen as for the regime examples (fullest lookback among the
     EXAMPLE_INIT_HOUR inits whose first and last days are forecast and observed). Only
     the chosen pixel is read from the store per figure."""
-    forecast = xr.open_dataset(args.paths.forecast_path(args.experiment, args.version, args.eval_name))
+    forecast = xr.open_dataset(forecast_path(args))
     pixel_daily = xr.open_dataset(verification_dir(args, "scores") / "pixel_daily.nc")
     horizon = int(pixel_daily["day"].values[-1])
     lookback = lookback_hours(args.paths, args.experiment, args.version)

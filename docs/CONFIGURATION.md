@@ -167,6 +167,28 @@ norm 1.0, and one process per visible GPU.
 | `hpo_path` | `nas/hpo_best.json` | file that `hpo=true` reads |
 | `resume_ckpt` | `null` | path to a `last.ckpt`; continues a run that hit the walltime, with its epoch, optimiser and schedule. The continued run logs to the next `version_N` directory. |
 
+### 2.6 `overrides`
+
+Inputs changed relative to the forecast start of every sample, as the dataset serves them
+(`deep_lst/dataset/overrides.py`). A list, empty by default: the stored inputs. The same key
+exists in `conf/infer.yaml` (section 5), where the variants of a campaign set it (section 8.2);
+in a training or a fine-tuning it acts on every split.
+
+```yaml
+overrides:
+  - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+```
+
+| Key of an entry | Meaning |
+|---|---|
+| `modality` | a modality of the run |
+| `variables` | variables of that modality: inputs of the run that are read from a store on a time axis. Static variables, computed features and LST as the state of the model are refused. |
+| `mode` | `persist_init`: after the forecast start the variable keeps its last valid value at or before the start, searched within the lookback. `source`: after the forecast start the variable comes from a forcing source. |
+| `source` | with `mode: source`: the name of the forcing source. None is registered yet; the interface is described in `deep_lst/dataset/overrides.py`. |
+
+The history the model sees and the input of every forecast step are packed from the same
+variable, so an override changes both.
+
 ---
 
 ## 3. Groups of `conf/train.yaml`
@@ -424,6 +446,8 @@ inference and replaces the test split.
 | `best` | `true` | `true` loads `best.ckpt`, `false` loads `last.ckpt` |
 | `land_water_mask` | `true` | keep land pixels only (LANDCOV classes 1 to 16); drops ocean and inland water |
 | `inference_horizon` | `240` | length of the rollout in hours. Has to be at least the horizon the run was trained with. |
+| `variant` | `null` | name of a variant of the inference: required when `overrides` is set or `init_fill` differs from the trained one. The forecasts then go to the folder of the variant (below). |
+| `overrides` | `[]` | inputs changed relative to the forecast start (section 2.6) |
 | `init_fill` | `null` | what a forecast starts from when the observation at its start is missing. `null`: as the run was trained (`objective.init_fill`). `none`: no forecast for such a start. `gated`: the model's own estimate where the observation is missing. `always`: the model's estimate for every start. |
 | `splits.test.init_hours` | `[0, 6, 12, 18]` | forecasts start at these UTC hours only. `null` = every hour. |
 | `analysis.batch_size` | `24768` | samples per batch |
@@ -434,8 +458,20 @@ inference and replaces the test split.
 (`data=full_joint`). The estimate is the analysis if the run was trained with
 `objective.init_fill` `gated` or `always`. For a joint run trained with `none` it is the
 diagnostic prediction for the first lead, used one hour early; `always` is not available for
-such a run. An `init_fill` that differs from the trained one writes its forecasts to a store of
-its own, `forecast_<init_fill>.zarr`, next to the run's `forecast.zarr`.
+such a run.
+
+An inference with `overrides`, or with an `init_fill` that differs from the trained one, is a
+variant of the run's forecast and has to be named (`variant=<name>`). It writes to a folder of
+its own, laid out like the folder of an evaluation set, and saves its resolved config there:
+
+```
+experiments/<run>/<version>/results/analyses/<variant>/<eval>/
+    config.yml  forecast.zarr  verif/  scores/  tables/  plots/
+```
+
+The verify passes and `deep_lst/evaluate.py` read and write that folder with
+`--variant <name>`. On the cluster the variants are the `variants` of a launch block or a
+campaign (section 8.2).
 
 In every forecast store, lead 0 holds the state the forecast started from, the observation at
 the start and, per start and pixel, whether the start state was filled.
@@ -575,9 +611,9 @@ The group is called `experiments` because `experiment` is a key of `conf/infer.y
 | `seeds` | the seed of the run | the run once per seed. A seed other than the run's own gives the replicate `<run>_s<seed>`. |
 | `slurm.train` | `gpu_<model>` | profile of the training jobs |
 | `slurm.infer` | `gpu_infer` | profile of the inference jobs |
-| `infer.init_fill` | as trained | `init_fill` of the inference (section 5). A value that differs from the trained one gets its own forecast store and verification; `deep_lst/evaluate.py` is not run for it. |
 | `evaluate.months` | none | months (1 to 12) passed to the verify passes and to `deep_lst/evaluate.py` as `--months` |
 | `analyses` | required with `analyse` | options of the group `analyses` (section 6). An analysis runs on the evaluation set its option names; that set needs the run's forecast, so list it under `evals` unless the forecast exists. |
+| `variants` | none | variants of the inference (section 8.2): `infer` and `evaluate` run for each of them on every evaluation set, next to the plain forecast |
 
 ### 8.2 Campaigns
 
@@ -587,6 +623,32 @@ several runs at once. Plain yaml, not a Hydra group. It has the keys of a launch
 | Key | Default | Meaning |
 |---|---|---|
 | `runs` | required | run names. The stage `train` needs the experiment file of each; `infer`, `evaluate` and `analyse` need the trained run only. With `seeds`, every run needs its experiment file. |
+
+### Variants
+
+A variant is the inference of the same checkpoint with something changed. It is written
+inline in the launch block or the campaign, under a name of lower-case letters, digits and
+underscores that is not the name of an analysis:
+
+```yaml
+variants:
+  soil_persist:
+    overrides:
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+  gated:
+    init_fill: gated
+```
+
+| Key of a variant | Meaning |
+|---|---|
+| `overrides` | inputs changed relative to the forecast start (section 2.6) |
+| `init_fill` | another start state than the trained one (section 5) |
+
+A variant names one or both. The launcher checks every variant against every run of the
+campaign: the overrides against the inputs of the run, the init fill against its objective.
+A variant that only names the init fill a run was trained with is skipped for that run: it is
+the plain forecast. The outputs of a variant are in its folder (section 5);
+`conf/campaign/review_inputs.yaml` is an example.
 
 ### 8.3 `conf/slurm/`
 
@@ -607,7 +669,8 @@ no model (the profile of every step is named in the package of the analysis). `v
 - `objective=diagnostic` is combined with a data option that has a prognostic or no diagnostic;
 - `objective.init_fill` is `gated` or `always` and a prognostic has no diagnostic copy
   (anything but `data=full_joint`);
-- the statistics of a modality were computed under another `transform` than its source names.
+- the statistics of a modality were computed under another `transform` than its source names;
+- an entry of `overrides` names a variable that cannot be overridden (section 2.6).
 
 Not checked, and to be kept in mind:
 

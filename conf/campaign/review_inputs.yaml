@@ -1,0 +1,16 @@
+# Inputs that have no future values in an operational forecast: the reference MLP with the
+# soil state and the vegetation cover held at their value at the init time, next to its plain
+# forecast. Every variant has its own folder in the run,
+# results/analyses/<variant>/<eval>/, laid out like an eval folder.
+# Keys and stages: deep_lst/launch.py. Modes of an override: deep_lst/dataset/overrides.py.
+#   python -m deep_lst.launch review_inputs --dry-run
+stages: [infer, evaluate]
+runs: [v19_mlp_rollout_smoothl1_h24_full]
+evals: [eval_mtg_new_val]
+variants:
+  soil_persist:   # soil temperature and soil moisture of ERA5-Land, both layers
+    overrides:
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+  fvc_persist:    # fraction of vegetation cover of SEVIRI
+    overrides:
+      - {modality: seviri, variables: [FVC], mode: persist_init}

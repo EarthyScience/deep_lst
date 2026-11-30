@@ -15,6 +15,9 @@ Covered:
   load_run_config
     - a legacy config.yml is migrated, the eval selection and init_hours land in the test
       view, the statistics tag stays the training one, the horizon is the inference horizon
+  run_inference
+    - an inference with overrides needs a variant name, a variant has to change something,
+      and overrides the run cannot serve are refused before the model is loaded
   LitModelModule
     - builds the objective and the optimiser from the `objective` and `optim` sections
 """
@@ -27,6 +30,7 @@ import zarr
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
+from deep_lst.inference import run as run_module
 from deep_lst.inference.run_config import load_run_config
 from deep_lst.lit_module import LitModelModule
 from deep_lst.losses import RolloutLoss
@@ -182,6 +186,26 @@ def test_load_run_config_refuses_a_horizon_below_the_trained_one(legacy_run):
 
     with pytest.raises(ValueError, match="must be >= trained horizon"):
         load_run_config(cfg, legacy_run)
+
+
+# ── run_inference: a changed inference is a named variant ─────────────────────
+
+
+def infer_config(overrides):
+    return _compose(["eval=gobabeb", "experiment=legacy_run", *overrides], config_name="infer")
+
+
+def test_inference_with_other_inputs_needs_a_variant_name(legacy_run, monkeypatch):
+    monkeypatch.setattr(run_module.ExperimentPaths, "from_config", lambda paths_config: legacy_run)
+    soil = "overrides=[{modality:era5_land,variables:[swvl1],mode:persist_init}]"
+
+    with pytest.raises(ValueError, match="name it with variant=<name>"):
+        run_module.run_inference(infer_config([soil]))
+    with pytest.raises(ValueError, match="this is the plain forecast"):
+        run_module.run_inference(infer_config(["variant=soil_persist"]))
+    with pytest.raises(ValueError, match="state of the model"):
+        state = "overrides=[{modality:seviri,variables:[LST],mode:persist_init}]"
+        run_module.run_inference(infer_config(["variant=lst_persist", state]))
 
 
 # ── LitModelModule ────────────────────────────────────────────────────────────

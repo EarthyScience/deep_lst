@@ -116,7 +116,17 @@ DROPPED_TOP_LEVEL = [
     "_sigma_prognostics",
     "_sigma_diagnostics",
 ]
-NEW_TOP_LEVEL = ["config_version", "paths", "objective", "optim", "window", "sources", "features", "splits"]
+NEW_TOP_LEVEL = [
+    "config_version",
+    "paths",
+    "objective",
+    "optim",
+    "window",
+    "sources",
+    "features",
+    "splits",
+    "overrides",  # empty by default: the stored inputs (deep_lst/dataset/overrides.py)
+]
 # the sections migrate_config has to rebuild exactly
 MIGRATED_SECTIONS = [
     "config_version",

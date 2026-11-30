@@ -76,12 +76,11 @@ def build_parser(extra_windows=()):
         help="Eval name (results subfolder holding forecast.zarr); the spatial selection is derived from it.",
     )
     parser.add_argument(
-        "--init_fill",
+        "--variant",
         type=str,
         default=None,
-        choices=["none", "gated", "always"],
-        help="Verify the store of an inference whose init_fill deviated from the trained one "
-        "(forecast_<init_fill>.zarr); outputs go to <kind>_<init_fill>.",
+        help="Verify a variant of the inference (other inputs or another init fill, deep_lst/launch.py): "
+        "its forecast store, with the outputs next to it, in results/analyses/<variant>/<eval_name>.",
     )
     parser.add_argument(
         "--windows",
@@ -122,9 +121,8 @@ def setup_verif(extra_windows=()):
         args.windows = args.windows + MONTHLY_WINDOWS
     args.paths = ExperimentPaths()
     args.spatial = args.paths.baseline_spatial(args.eval_name)
-    args.suffix = f"_{args.init_fill}" if getattr(args, "init_fill", None) else ""
 
-    forecast = xr.open_dataset(args.paths.forecast_path(args.experiment, args.version, args.eval_name, args.suffix))
+    forecast = xr.open_dataset(forecast_path(args))
     initilised = prepare_initialised(forecast)
     initilised = attach_classes(initilised, args.paths.spatial_indices_path(args.spatial))
     obs = obs_series(forecast)
@@ -140,10 +138,15 @@ def setup_verif(extra_windows=()):
     return args, initilised, obs
 
 
+def forecast_path(args):
+    """The forecast store that is verified: the run's on the eval set, or that of a variant."""
+    variant = getattr(args, "variant", None)
+    return args.paths.forecast_path(args.experiment, args.version, args.eval_name, variant)
+
+
 def verification_dir(args, kind):
-    return args.paths.verification_dir(
-        args.experiment, args.version, args.eval_name, kind + getattr(args, "suffix", "")
-    )
+    variant = getattr(args, "variant", None)
+    return args.paths.verification_dir(args.experiment, args.version, args.eval_name, kind, variant)
 
 
 def build_ensembles(args, initilised, obs):
