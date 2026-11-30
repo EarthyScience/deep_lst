@@ -1,13 +1,15 @@
-# Training of the patched transformer on one GPU. The keys under sbatch are sbatch options.
-# An A100 (80 GB): at batch 512 the arm with a lookback of 336 h needs 44 GB and does not fit
-# on an A40. The time covers 70 epochs of that arm (34 h measured) with a margin.
+# Training of the patched transformer on four GPUs. The keys under sbatch are sbatch options.
+# One task per GPU, as for the transformer (gpu_transformer.yaml): under srun, Lightning starts
+# as many ranks as there are SLURM tasks. cpus-per-task is per rank. Every arm of the patch
+# series trains with a batch of 128 per GPU, so the global batch is 512 for all of them.
 sbatch:
   partition: gpu
-  gres: gpu:A100:1
+  gres: gpu:4
   nodes: 1
+  ntasks-per-node: 4
   cpus-per-task: 32
   mem: 256G
-  time: "2-00:00:00"
+  time: "72:00:00"
 env:
   OMP_NUM_THREADS: 1
   MKL_NUM_THREADS: 1

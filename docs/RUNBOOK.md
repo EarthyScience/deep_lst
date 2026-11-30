@@ -381,10 +381,12 @@ preload cache present). One rank of the transformer at batch 128 on an A40 takes
 training step and 43 min per epoch (50 h for 70 epochs), and waits for the dataloader under
 1 % of the time.
 
-The patched transformer (`model=patchtst`) trains on one GPU at batch 512 with
-`conf/slurm/gpu_patchtst.yaml`, which asks for an A100 with 80 GB and two days. Its cost is set
-by the number of history tokens, `window.lookback / model.patch_size`. Measured on 2026-11-30
-at patch size 6, on 200 training steps after 60 warm-up steps and 50 validation steps:
+The patched transformer (`model=patchtst`) trains like the transformer, on four GPUs with a
+batch of 128 each, with `conf/slurm/gpu_patchtst.yaml`: every run of the patch series has the
+same layout and the same global batch. Its cost is set by the number of history tokens,
+`window.lookback / model.patch_size`. Measured on 2026-11-30 on one GPU at batch 512 unless the
+row says otherwise, at patch size 6, on 200 training steps after 60 warm-up steps and 50
+validation steps:
 
 | `window.lookback` | History tokens | GPU | Training step | Peak GPU memory | 70 epochs |
 |---|---|---|---|---|---|
@@ -399,9 +401,9 @@ The time for 70 epochs is 70 x (2500 training steps + 500 validation steps). In 
 wait for the dataloader was below 1 % of the step, so the GPU sets the pace, also at four
 tokens. Memory grows by about 0.8 GB per history token: a lookback of 336 hours does not fit
 on an A40 (44 GB), and one of 720 hours fits on no single GPU at batch 512. With a smaller
-batch an epoch of 2500 steps sees fewer samples, so the run with a lookback of 720 hours
-trains on four GPUs with a batch of 128 each, with `conf/slurm/gpu_transformer.yaml`: the
-global batch and the samples per epoch stay those of the other runs. The preload cache
+batch on one GPU an epoch of 2500 steps sees fewer samples; on four GPUs with a batch of 128
+each the global batch and the samples per epoch are kept, and every lookback fits on an A40.
+The four-GPU layout itself was not timed for the patched runs. The preload cache
 does not depend on the lookback or on the model, so all of these runs read the cache of the
 selection.
 

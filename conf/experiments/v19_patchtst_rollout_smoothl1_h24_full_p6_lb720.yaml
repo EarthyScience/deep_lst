@@ -21,13 +21,10 @@ window:
 # 2. training
 _spatial: mtg_new               # training selection
 _spatial_val: eval_mtg_new_val  # validation selection
-# 120 history tokens do not fit on one GPU at batch 512 (docs/RUNBOOK.md, section 5.3): this
-# arm trains on four GPUs like the transformer, with the same global batch of 512.
 training:
-  batch_size: 128   # per GPU, four GPUs (conf/slurm/gpu_transformer.yaml)
+  batch_size: 128   # per GPU, four GPUs (conf/slurm/gpu_patchtst.yaml)
 
 # 3. what deep_lst/launch.py submits
 launch:
   stages: [train, infer, evaluate]
   evals: [eval_mtg_new_val]
-  slurm: {train: gpu_transformer}

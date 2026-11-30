@@ -133,15 +133,15 @@ asked for four GPUs and one task, trained on one GPU with a batch of 128. Four r
 checked on 2026-11-30: 0.47 s per step on A100s, about 24 hours for 70 epochs. No restart is
 built into the launcher: the GPU partition allows seven days, so the time limit of the profile
 is enough. A node failure means starting a run again.
-State 2026-11-30: merged into `clean_develop`. No run is launched yet.
+State 2026-11-30: merged into `clean_develop`; the runs are submitted.
 
 **S2. Patched transformer.** The model package, its tests and its config as the patch prompt
 specifies, a SLURM profile, five experiment files and the campaign. Measured before any
-launch: the patched arms train on one A100 (the lookback of 336 hours needs 44 GB at a batch
-of 512); the lookback of 720 hours fits on no single GPU and trains on four GPUs like the
-transformer. Validation and test samples are the same for every lookback; only the first
-training start shifts.
-State 2026-11-30: merged into `clean_develop`. No run is launched yet.
+launch, on one GPU at a batch of 512: the lookback of 336 hours needs 44 GB, the lookback of
+720 hours fits on no single GPU. All patched arms therefore train like the transformer, on
+four GPUs with a batch of 128 each, so the six arms of the series share one layout. Validation
+and test samples are the same for every lookback; only the first training start shifts.
+State 2026-11-30: merged into `clean_develop`.
 
 **S3. Overrides and variants.** Blocks 1 and 3: `deep_lst/dataset/overrides.py` with the modes
 `persist_init` and `source` (the interface of a forcing source, no source yet), the `variants`

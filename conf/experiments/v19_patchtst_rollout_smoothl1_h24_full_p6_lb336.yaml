@@ -21,6 +21,8 @@ window:
 # 2. training
 _spatial: mtg_new               # training selection
 _spatial_val: eval_mtg_new_val  # validation selection
+training:
+  batch_size: 128   # per GPU, four GPUs (conf/slurm/gpu_patchtst.yaml)
 
 # 3. what deep_lst/launch.py submits
 launch:
