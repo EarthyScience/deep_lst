@@ -16,6 +16,7 @@ from omegaconf import DictConfig, OmegaConf
 from pytorch_lightning import loggers as lgrs
 from pytorch_lightning.callbacks import EarlyStopping, ModelCheckpoint
 from pytorch_lightning.profilers import AdvancedProfiler  # noqa: F401
+from pytorch_lightning.utilities import rank_zero_only
 
 from deep_lst.dataset.data_module import LitDataModule
 from deep_lst.lit_module import LitModelModule
@@ -104,6 +105,9 @@ def main(cfg: DictConfig) -> None:
 
     if config["csv_logger"]:
         run_dir = Path(csv_logger.log_dir)
+    # On several GPUs every rank runs this script (one SLURM task per GPU). Only the first
+    # writes the run folder: a later rank would find version_0 and open a version_1.
+    if config["csv_logger"] and rank_zero_only.rank == 0:
         run_dir.mkdir(parents=True, exist_ok=True)
         OmegaConf.save(OmegaConf.create(config), run_dir / "config.yml")
         metadata = {
