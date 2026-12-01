@@ -15,17 +15,37 @@ The config key `overrides` is a list, empty by default. One entry:
         variables: [sp, u10, v10, ssrd, strd, tp, tcwv]
         mode: source
         source: <name of a forcing source>
+      - modality: seviri
+        variables: [LST]
+        mode: climatology
 
 The modes (MODES; a new mode is one function in that table):
 
     persist_init   after the init time the variable keeps its last finite value at or before
                    the init time, searched within the lookback
     source         after the init time the variable is read from a forcing source
+    climatology    a state: every hour up to and including the init time (the lookback and the
+                   start state of the rollout) is the smoothed hourly climatology
+    mask           a state: the hours before the init time are missing, the init time (the
+                   start state) is the smoothed hourly climatology
 
-A variable can be overridden when it is an input of the run that is read from a store on a
-time axis (the leaves `data` and `data_daily`). Static variables, computed features and the
-state of the model (prognostics, diagnostics) are refused by check_overrides, which runs with
-the config validation, before any data is read.
+A forcing mode (persist_init, source) takes an input of the run that is read from a store on a
+time axis (the leaves `data` and `data_daily`). A state mode (climatology, mask; STATE_MODES)
+takes a state of the model (a prognostic or diagnostic) on the hourly leaf `data`; it reads the
+source `climatology`, built from the preload (forcing_sources.py). Static variables, computed
+features, a state under a forcing mode and a forcing under a state mode are refused by
+check_overrides, which runs with the config validation, before any data is read.
+
+A state mode keeps the unchanged channel next to the changed one as <variable>_observed
+(observed_name). The collator packs these into `y_obs` (get_packing_keys, `observed_keys`), and
+the inference writes the observation of lead 0 from it, so the store keeps the true init
+observation; its start state is the climatology, so it records every init with a forecast as
+filled (deep_lst/inference/forecast.py). The hours after the init time are never changed by a
+state mode: they are the targets of the forecast.
+
+A state mode is meant for inference. Training on it is not guarded: the teacher-forcing targets
+(deep_lst/losses/rollout.py) would start from the climatology at the init time, and the source
+refuses a split without a year before its first init (any split that starts in 2016).
 
 A channel is the window of one variable of one sample, a tensor (lookback + horizon + 1, 1, 1,
 1) in the normalised units of the model. Its slot `lookback` is the init time. The collator
@@ -73,6 +93,11 @@ Registered sources (deep_lst/dataset/forcing_sources.py):
 
     era5_degraded   ERA5 and ERA5-Land as a 3-hourly forecast would provide them, filled
                     back to hourly; inits on the 3-hour grid only
+    climatology     the smoothed hourly climatology of an input on the hourly leaf, from the
+                    years before the year of the first init of the split. The state modes read
+                    it through its second method values(modality, variable, row, first_hour,
+                    n_hours), which also returns the hours up to the init time, NaN where the
+                    climatology has no value.
 """
 
 import importlib
@@ -85,7 +110,10 @@ from deep_lst.dataset.preload import STATIC_LEAVES
 # name of a forcing source -> its builder, or "<module>:<function>" of the builder
 SOURCE_BUILDERS = {
     "era5_degraded": "deep_lst.dataset.forcing_sources:build_era5_degraded",
+    "climatology": "deep_lst.dataset.forcing_sources:build_climatology",
 }
+CLIMATOLOGY = "climatology"  # the source the state modes read
+STATE_MODES = ("climatology", "mask")
 
 
 @dataclass
@@ -143,15 +171,56 @@ def from_source(channel, variable, window, override):
     return changed
 
 
+def climatology_state(channel, variable, window, override):
+    """The channel with every hour up to and including the init time set to the climatology."""
+    first_hour = window.init_hour - window.lookback
+    values = override.source.values(window.modality, variable, window.row, first_hour, window.lookback + 1)
+    changed = channel.clone()  # the channel is a view into the shared preload
+    changed[: window.lookback + 1] = values.to(channel.dtype).reshape(-1, 1, 1, 1)
+    return changed
+
+
+def mask_state(channel, variable, window, override):
+    """The channel with the hours before the init time missing and the init time set to the
+    climatology."""
+    values = override.source.values(window.modality, variable, window.row, window.init_hour, 1)
+    changed = channel.clone()  # the channel is a view into the shared preload
+    changed[: window.lookback] = float("nan")
+    changed[window.lookback] = values.to(channel.dtype).reshape(1, 1, 1)
+    return changed
+
+
 MODES = {
     "persist_init": persist_init,
     "source": from_source,
+    "climatology": climatology_state,
+    "mask": mask_state,
 }
 # keys of an entry besides modality, variables and mode
 MODE_KEYS = {
     "persist_init": (),
     "source": ("source",),
+    "climatology": (),
+    "mask": (),
 }
+
+
+def observed_name(variable):
+    """Name of the unchanged channel that a state mode keeps next to the changed one."""
+    return f"{variable}_observed"
+
+
+def state_override_keys(overrides):
+    """[(modality, variable)] of the states that a state mode changes, in the order of the entries."""
+    keys = []
+    for entry in overrides or []:
+        if entry.get("mode") not in STATE_MODES:
+            continue
+        for variable in entry["variables"]:
+            key = (entry["modality"], variable)
+            if key not in keys:
+                keys.append(key)
+    return keys
 
 
 # --- config validation ---
@@ -187,14 +256,22 @@ def check_overrides(config):
         if not entry["variables"]:
             raise ValueError(f"{where}: no variables")
         for variable in entry["variables"]:
-            check_variable(config, modality, variable, where)
+            check_variable(config, modality, variable, where, mode)
 
 
-def check_variable(config, modality, variable, where):
-    """One overridden variable: a stored input on a time axis that is not a state of the model."""
+def check_variable(config, modality, variable, where, mode):
+    """One overridden variable: under a forcing mode a stored input on a time axis that is not a
+    state of the model; under a state mode a state of the model on the hourly leaf."""
     name = f"{modality}.{variable}"
     roles = config["features"].get(modality, {})
-    if variable in roles.get("prognostics", []) or variable in roles.get("diagnostics", []):
+    is_state = variable in roles.get("prognostics", []) or variable in roles.get("diagnostics", [])
+    if mode in STATE_MODES:
+        if not is_state:
+            raise ValueError(f"{where}: {name} is not a state of the model; mode {mode} changes a state")
+        if variable not in config["sources"][modality]["load"].get("data", []):
+            raise ValueError(f"{where}: {name} is not on the hourly leaf `data`")
+        return
+    if is_state:
         raise ValueError(f"{where}: {name} is a state of the model, not a forcing")
 
     leaf_of_variable = None
@@ -230,8 +307,12 @@ def build_overrides(entries, shared, paths, view):
     by_modality = {}
     for entry in entries or []:
         source = None
+        name = None
         if entry["mode"] == "source":
             name = entry["source"]
+        elif entry["mode"] in STATE_MODES:
+            name = CLIMATOLOGY
+        if name is not None:
             if name not in sources:
                 sources[name] = build_source(name, shared, paths, view)
             source = sources[name]
@@ -241,8 +322,11 @@ def build_overrides(entries, shared, paths, view):
 
 
 def apply_overrides(channels, overrides, window):
-    """Replace the overridden channels of one modality of one sample, in place in `channels`."""
+    """Replace the overridden channels of one modality of one sample, in place in `channels`.
+    A state mode keeps the unchanged channel as <variable>_observed."""
     for override in overrides:
         mode_function = MODES[override.mode]
         for variable in override.variables:
+            if override.mode in STATE_MODES:
+                channels[observed_name(variable)] = channels[variable]
             channels[variable] = mode_function(channels[variable], variable, window, override)

@@ -1,4 +1,4 @@
-"""The forcing source era5_degraded (deep_lst/dataset/forcing_sources.py).
+"""The forcing sources era5_degraded and climatology (deep_lst/dataset/forcing_sources.py).
 
 Covered:
   - instantaneous variables: the values at the stamps after the init are the stored ones,
@@ -9,14 +9,19 @@ Covered:
     bit for bit, and only the hours after the init come from the source
   - an init off the 3-hour grid, hours past the preload axis and a variable that was not
     built raise LookupError; a variable the source cannot degrade is refused at build time
+  - climatology: built from the years before the year of the first init only (from start_time
+    or the temporal index file), per (day of year, UTC hour) the mean of the ±7-day window,
+    circular over the year end, normalised with the statistics of the run; window() returns
+    the hours after the init; what it cannot serve is refused or raises
 """
 
 import numpy as np
+import pandas as pd
 import pytest
 import torch
 
 from deep_lst.dataset.dataset import STORE_EPOCH_OFFSET, MultimodalDataset
-from deep_lst.dataset.forcing_sources import PRELOAD_FIRST_HOUR, build_era5_degraded
+from deep_lst.dataset.forcing_sources import PRELOAD_FIRST_HOUR, build_climatology, build_era5_degraded
 from deep_lst.dataset.overrides import build_overrides
 from deep_lst.preprocessing.forcing_disaggregation import shortwave_weights
 from deep_lst.utils.io import ExperimentPaths
@@ -223,3 +228,155 @@ def test_an_init_off_the_grid_and_hours_past_the_axis_raise(paths):
 def test_what_cannot_be_degraded_is_refused_when_the_dataset_is_built(paths, overrides, transform, message):
     with pytest.raises(ValueError, match=message):
         build_era5_degraded(make_shared(), paths, view(overrides, transform))
+
+
+# ── climatology ───────────────────────────────────────────────────────────────
+
+CLIM_DAYS = 366 + 31  # 2016 (a leap year) and January 2017
+CLIM_HOURS = 24 * CLIM_DAYS
+CLIM_STATISTICS = {"era5": {"sp": (95000.0, 5000.0)}, "seviri": {"LST": (300.0, 10.0), "FVC": (0.4, 0.2)}}
+
+
+@pytest.fixture
+def clim_paths(tmp_path):
+    paths = ExperimentPaths(assets_root=tmp_path)
+    for modality, statistics in CLIM_STATISTICS.items():
+        variables = list(statistics)
+        means = [statistics[variable][0] for variable in variables]
+        stds = [statistics[variable][1] for variable in variables]
+        group = {"variables": variables, "mean": means, "std": stds, "min": means, "max": means}
+        stats_zarr = paths.stats_zarr_path(modality, STATS_TAG)
+        stats_zarr.parent.mkdir(parents=True, exist_ok=True)
+        write_statistics(stats_zarr, {"data": group})
+    return paths
+
+
+def clim_shared(sp_physical, lst_physical):
+    """A preload of two cells over CLIM_HOURS: era5 sp and seviri LST hourly, FVC daily."""
+
+    def normalised(physical, modality, variable):
+        mean, std = CLIM_STATISTICS[modality][variable]
+        values = (physical.astype(np.float32) - np.float32(mean)) / np.float32(std)
+        return torch.from_numpy(values[..., None])
+
+    columns = {
+        "era5": {"data": normalised(sp_physical, "era5", "sp")},
+        "seviri": {"data": normalised(lst_physical, "seviri", "LST"), "data_daily": torch.zeros(2, CLIM_HOURS, 1)},
+    }
+    return {
+        "columns": columns,
+        "var_names": {"era5": {"data": ["sp"]}, "seviri": {"data": ["LST"], "data_daily": ["FVC"]}},
+        "spatial": STATS_TAG,
+    }
+
+
+def clim_view(overrides, start_time="2017-01-10", temporal=None, transform=None):
+    return {
+        "stats_spatial": STATS_TAG,
+        "temporal": temporal,
+        "start_time": start_time,
+        "overrides": overrides,
+        "era5": {"transform": transform},
+        "seviri": {"transform": None},
+    }
+
+
+CLIM_ENTRIES = [
+    {"modality": "era5", "variables": ["sp"], "mode": "source", "source": "climatology"},
+    {"modality": "seviri", "variables": ["LST"], "mode": "climatology"},
+]
+
+
+def axis_calendar():
+    timestamps = pd.date_range("2016-01-01", periods=CLIM_HOURS, freq="h")
+    return timestamps, timestamps.day_of_year.values, timestamps.hour.values
+
+
+def denormalised(modality, variable, values):
+    mean, std = CLIM_STATISTICS[modality][variable]
+    return np.asarray(values, dtype=np.float64) * std + mean
+
+
+def test_climatology_of_a_series_without_a_season_is_its_diurnal_cycle(clim_paths):
+    timestamps, _, hours = axis_calendar()
+    cells = np.arange(2)[:, None]
+    sp = 95000.0 + 100.0 * cells + 10.0 * hours[None, :]
+    sp[:, timestamps.year == 2017] = 0.0  # the year of the inits must not enter
+    shared = clim_shared(sp, np.full((2, CLIM_HOURS), 300.0))
+
+    source = build_climatology(shared, clim_paths, clim_view(CLIM_ENTRIES))
+
+    assert source.years == [2016]
+    table = denormalised("era5", "sp", source.tables["era5"]["sp"].numpy())
+    expected = 95000.0 + 100.0 * np.arange(2)[None, None, :] + 10.0 * np.arange(24)[None, :, None]
+    np.testing.assert_allclose(table[1:], np.broadcast_to(expected, table[1:].shape), atol=0.05)
+    assert np.isnan(table[0]).all()  # there is no day 0
+
+
+@pytest.mark.parametrize("doy, hour", [(100, 13), (2, 5), (366, 23)])
+def test_climatology_is_the_mean_of_the_7_day_window(clim_paths, doy, hour):
+    timestamps, days, hours = axis_calendar()
+    rng = np.random.default_rng(5)
+    lst = rng.uniform(280.0, 330.0, size=(2, CLIM_HOURS))
+    lst[rng.random(lst.shape) < 0.4] = np.nan  # clouds
+    shared = clim_shared(np.full((2, CLIM_HOURS), 95000.0), lst)
+
+    source = build_climatology(shared, clim_paths, clim_view(CLIM_ENTRIES))
+
+    window_days = ((doy - 1 + np.arange(-7, 8)) % 366) + 1  # circular over the year end
+    in_window = (timestamps.year == 2016) & (hours == hour) & np.isin(days, window_days)
+    stored = denormalised("seviri", "LST", shared["columns"]["seviri"]["data"][:, :, 0].numpy())
+    expected = np.nanmean(stored[:, in_window], axis=1)
+    table = denormalised("seviri", "LST", source.tables["seviri"]["LST"][doy, hour].numpy())
+    np.testing.assert_allclose(table, expected, atol=1e-3)
+
+
+def test_climatology_window_returns_the_hours_after_the_init(clim_paths):
+    _, days, hours = axis_calendar()
+    shared = clim_shared(np.full((2, CLIM_HOURS), 95000.0), np.full((2, CLIM_HOURS), 300.0))
+    source = build_climatology(shared, clim_paths, clim_view(CLIM_ENTRIES))
+    init_hour = PRELOAD_FIRST_HOUR + 24 * 370 + 6
+
+    window = source.window("era5", "sp", 1, init_hour, HORIZON)
+
+    offset = init_hour - PRELOAD_FIRST_HOUR
+    table = source.tables["era5"]["sp"]
+    expected = torch.stack([table[days[offset + lead], hours[offset + lead], 1] for lead in range(1, HORIZON + 1)])
+    assert_identical(window, expected)
+    assert_identical(source.values("era5", "sp", 1, init_hour + 1, HORIZON), window)
+    with pytest.raises(LookupError, match="preload axis"):
+        source.window("era5", "sp", 0, PRELOAD_FIRST_HOUR + CLIM_HOURS - 3, HORIZON)
+    with pytest.raises(LookupError, match="not built"):
+        source.window("seviri", "FVC", 0, init_hour, HORIZON)
+
+
+def test_climatology_years_come_from_the_temporal_index_file(clim_paths):
+    shared = clim_shared(np.full((2, CLIM_HOURS), 95000.0), np.full((2, CLIM_HOURS), 300.0))
+    index_file = clim_paths.temporal_indices_path("tiny_test")
+    index_file.parent.mkdir(parents=True)
+    hours_since_start = np.arange(24 * 370, 24 * 372)  # 2017-01-05 and 06, hours since 2016-01-01
+    np.savez(index_file, time_indices=hours_since_start)
+
+    source = build_climatology(shared, clim_paths, clim_view(CLIM_ENTRIES, start_time=None, temporal="tiny_test"))
+
+    assert source.years == [2016]
+
+
+@pytest.mark.parametrize(
+    "overrides, start_time, transform, message",
+    [
+        (CLIM_ENTRIES, "2016-06-01", None, "no year before 2016"),
+        (
+            [{"modality": "seviri", "variables": ["FVC"], "mode": "source", "source": "climatology"}],
+            "2017-01-10",
+            None,
+            "not in the hourly leaf",
+        ),
+        (CLIM_ENTRIES, "2017-01-10", "signed_log1p", "value transform"),
+    ],
+)
+def test_what_the_climatology_cannot_serve_is_refused(clim_paths, overrides, start_time, transform, message):
+    shared = clim_shared(np.full((2, CLIM_HOURS), 95000.0), np.full((2, CLIM_HOURS), 300.0))
+
+    with pytest.raises(ValueError, match=message):
+        build_climatology(shared, clim_paths, clim_view(overrides, start_time=start_time, transform=transform))

@@ -182,12 +182,21 @@ overrides:
 | Key of an entry | Meaning |
 |---|---|
 | `modality` | a modality of the run |
-| `variables` | variables of that modality: inputs of the run that are read from a store on a time axis. Static variables, computed features and LST as the state of the model are refused. |
-| `mode` | `persist_init`: after the forecast start the variable keeps its last valid value at or before the start, searched within the lookback. `source`: after the forecast start the variable comes from a forcing source. |
-| `source` | with `mode: source`: the name of the forcing source. Registered: `era5_degraded`, the ERA5 and ERA5-Land inputs as a 3-hourly forecast would provide them, filled back to hourly (`deep_lst/dataset/forcing_sources.py`; inits at 00, 03, ... UTC only). The interface is described in `deep_lst/dataset/overrides.py`. |
+| `variables` | variables of that modality. With `persist_init` and `source`: inputs of the run that are read from a store on a time axis; static variables, computed features and LST as the state of the model are refused. With `climatology` and `mask`: a state of the model on the hourly leaf (LST); every other variable is refused. |
+| `mode` | `persist_init`: after the forecast start the variable keeps its last valid value at or before the start, searched within the lookback. `source`: after the forecast start the variable comes from a forcing source. `climatology`: every hour of the state up to and including the forecast start (the lookback and the start state) is its smoothed hourly climatology. `mask`: the lookback of the state is missing, the start state is its smoothed hourly climatology. |
+| `source` | with `mode: source`: the name of the forcing source. Registered: `era5_degraded`, the ERA5 and ERA5-Land inputs as a 3-hourly forecast would provide them, filled back to hourly (`deep_lst/dataset/forcing_sources.py`; inits at 00, 03, ... UTC only); `climatology`, the smoothed hourly climatology of an hourly input. The interface is described in `deep_lst/dataset/overrides.py`. |
 
 The history the model sees and the input of every forecast step are packed from the same
 variable, so an override changes both.
+
+The climatology (`source: climatology` and the modes `climatology` and `mask`) is that of the
+LST baseline (`deep_lst/baselines/climatology.py`): per cell, day of year and UTC hour, the
+mean over the hours within ±7 days of the day of year, from the years of the preload before the
+year of the first forecast start of the split (2016-2023 for the evaluation sets of 2024). It is
+built in memory when the dataset is built (about 3 s per variable on 500 sites); a missing
+value stays missing. Under `climatology` and `mask` the store keeps the true observation at
+lead 0 and records every forecast as filled at the start (`LST_init_filled`), like a run with
+`init_fill: always`. For now these two modes need `init_fill: none`.
 
 ---
 
@@ -662,7 +671,7 @@ A variant names one or both. The launcher checks every variant against every run
 campaign: the overrides against the inputs of the run, the init fill against its objective.
 A variant that only names the init fill a run was trained with is skipped for that run: it is
 the plain forecast. The outputs of a variant are in its folder (section 5);
-`conf/campaign/review_inputs.yaml` is an example.
+`conf/campaign/review_future_inputs.yaml` is an example.
 
 ### The stage `compare`
 

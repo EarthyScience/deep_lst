@@ -94,6 +94,7 @@ import yaml
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
+from deep_lst.dataset.overrides import STATE_MODES, state_override_keys
 from deep_lst.evaluation.masks import MASKS, WINDOW_SETS
 from deep_lst.utils.config import RUN_NAME_GROUPS, experiment_name, migrate_config, validate_config
 from deep_lst.utils.io import CONF_DIR, ExperimentPaths, arm_name, split_arm
@@ -323,6 +324,10 @@ def check_variant(name, settings, config):
         raise ValueError(
             f"variant {name}: init_fill=always needs a run trained with objective.init_fill gated or always"
         )
+    # Provisional (S5, open with Marieke): a state mode sets the start state itself, so it is not
+    # combined with an init fill; lift this check here and in deep_lst/inference/run.py together.
+    if init_fill != "none" and state_override_keys(settings.get("overrides")):
+        raise ValueError(f"variant {name}: a state mode ({list(STATE_MODES)}) needs init_fill none, got {init_fill}")
     as_inferred = copy.deepcopy(config)
     as_inferred["overrides"] = settings.get("overrides", [])
     as_inferred["objective"]["init_fill"] = init_fill

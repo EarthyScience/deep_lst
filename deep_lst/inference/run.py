@@ -8,7 +8,7 @@ from torch.utils.data import DataLoader
 
 from deep_lst.dataset.collator import Collator
 from deep_lst.dataset.dataset import MultimodalDataset
-from deep_lst.dataset.overrides import check_overrides
+from deep_lst.dataset.overrides import STATE_MODES, check_overrides, state_override_keys
 from deep_lst.inference.forecast import Forecast
 from deep_lst.inference.run_config import load_run_config
 from deep_lst.utils import ExperimentPaths
@@ -43,6 +43,10 @@ def run_inference(cfg: DictConfig, output_path: Path | None = None) -> Path:
         raise ValueError(
             "init_fill=always needs a model trained with objective.init_fill gated or always (the analysis head)"
         )
+    # Provisional (S5, open with Marieke): a state mode sets the start state itself, so it is not
+    # combined with an init fill; lift this check here and in deep_lst/launch.py together.
+    if init_fill != "none" and state_override_keys(config.get("overrides")):
+        raise ValueError(f"a state mode ({list(STATE_MODES)}) needs init_fill none, got {init_fill}")
 
     variant = cfg.get("variant")
     overrides = config.get("overrides") or []

@@ -47,7 +47,7 @@ A variant folder has the layout of an eval folder: forecast store, `verif`, `sco
 Example, soil state held at its init value (reviewer item B2). One file:
 
 ```yaml
-# conf/campaign/review_inputs.yaml (planned)
+# conf/campaign/review_future_inputs.yaml
 stages: [infer, evaluate, compare]
 runs: [v19_mlp_rollout_smoothl1_h24_full]
 evals: [eval_mtg_new_val]
@@ -104,9 +104,9 @@ campaign's folder.
 | Diagnostic model without LST history | train | the same with the tag *nohist* | S1 |
 | Input importance (X1) | analysis | `deep_lst/analyses/sensitivity` on the reference MLP | S1 |
 | Patch arms A1, B024, B168, B336, B720 (C3) | train | five files, campaign *patch_lookback* | S2 |
-| Soil (B2) and FVC (D1) held at init | variant | campaign *review_inputs* | S3 |
-| Climatological or masked init state (C1) | variant | campaign *review_inputs* | S5 |
-| Forcing replaced by its climatology (reviewer 2, point 2b) | variant | campaign *review_inputs* | S5 |
+| Soil (B2) and FVC (D1) held at init | variant | campaign `review_future_inputs` | S3 |
+| Climatological or masked init state (C1) | variant | campaign `review_future_inputs` | S5 |
+| Forcing replaced by its climatology (reviewer 2, point 2b) | variant | campaign `review_future_inputs` | S5 |
 | 3-hourly forcing, arms A and A' (A1) | variant | campaign *forecast_forcing*, on the run without `tcc` | S6 |
 | IFS forcing, arm B, and its baselines (A3, A4) | variant | campaign *forecast_forcing* | S8 |
 | Fine-tuning on IFS, arms C, D, E | finetune | three files | S9 |
@@ -153,7 +153,7 @@ tokenisation and in the place of the normalisation.
 
 **S3. Overrides and variants.** Blocks 1 and 3: `deep_lst/dataset/overrides.py` with the modes
 `persist_init` and `source` (the interface of a forcing source, no source yet), the `variants`
-block of a campaign in `deep_lst/launch.py`, and `conf/campaign/review_inputs.yaml`. An
+block of a campaign in `deep_lst/launch.py`, and `conf/campaign/review_future_inputs.yaml`. An
 inference with another init fill is a variant; its file suffix is gone, and
 `deep_lst/evaluate.py` reads a variant like a plain forecast.
 Gate, passed: with no override the forecast of an existing run is bitwise the same as before.
@@ -208,6 +208,56 @@ The state also supplies the stored observations: the true init observation must 
 the store. For the forcing: after init, every ERA5 and ERA5-Land input is replaced by its
 hourly climatology. These climatologies do not exist yet and are built here, per cell, from the
 years before the test year.
+
+State 2026-12-01: built on `mw/climatology-variants`, not committed.
+
+What was built:
+- **Climatology function.** The smoothed climatology of the baseline is one function,
+  `smoothed_hourly_climatology` in `deep_lst/baselines/climatology.py`. It works per cell, by
+  day of year and UTC hour, as a mean over ±7 days, circular over the year end.
+- **Source `climatology`** in `deep_lst/dataset/forcing_sources.py`. It is built in memory per
+  dataset from the preload, from the years before the year of the first init (2016-2023 for
+  2024). It denormalises as the baseline does and normalises again with the statistics of the
+  run. On `eval_mtg_new_val` it takes 6 s for LST, and 44 s for the 14 ERA5 and ERA5-Land
+  inputs at 17.6 MB per variable.
+- **Modes `climatology` and `mask`** in `deep_lst/dataset/overrides.py`, for a state of the
+  model. `climatology` sets every hour up to and including the init. `mask` leaves the
+  lookback missing and sets the init from the climatology. The hours after the init stay as
+  stored.
+- **The true observation reaches the store.** A state mode keeps the unchanged channel as
+  `<var>_observed`, which the collator packs into `y_obs` (`observed_keys` of
+  `get_packing_keys`). `deep_lst/inference/forecast.py` writes `LST_obs` from it.
+  `LST_init_filled` is True for every init with a forecast, as in an `init_fill: always` run.
+  `init_observed` and `hours_since_obs` keep coming from the true observation.
+- **Campaign** `conf/campaign/review_future_inputs.yaml` (renamed from *review_inputs*). It
+  has the variants `lst_climatology`, `lst_mask` and `forcing_climatology` (2b: every ERA5 and
+  ERA5-Land input after the init, `source: climatology`; FVC stays out). It also has stage
+  `compare`, with the plain forecast as reference.
+
+Gates passed on `v19_mlp_rollout_smoothl1_h24_full`, `eval_mtg_new_val`:
+- **Baseline.** Recomputed with the moved function, the baseline file
+  `climatology_smoothed_hourly/eval_mtg_new_val.nc` is bit for bit the stored one (all 19
+  variables). The source's LST table at every 2024 hour and site equals the normalised file,
+  bit for bit.
+- **State modes,** in 300 samples: every slot is as specified, the targets and every other
+  channel are bit for bit the stored ones, and `LST_observed` is the stored channel.
+- **Forcing climatology,** in 300 samples: every hour up to the init is bit for bit the stored
+  one, and every hour after it is the climatology and finite (14 variables, 1 008 000 hours).
+- **Short CPU inferences** (28 inits at 00 and 12 UTC of 2024-01-01..14, 500 sites, 240 h):
+  - with no override the store is bit for bit that of the code before (1d9d32b);
+  - under `lst_climatology` and `lst_mask`, `LST_obs` is bit for bit the plain one at every
+    lead, lead 0 included;
+  - lead 0 of `LST_pred` equals the climatology baseline at the init, bit for bit;
+  - `LST_init_filled` is True exactly where a forecast exists, 99.1 % of the inits against
+    53.6 % observed inits;
+  - under `forcing_climatology`, `LST_obs` and lead 0 are bit for bit the plain ones, and
+    `LST_init_filled` is all False.
+- `python -m deep_lst.launch review_future_inputs --dry-run` gives 46 jobs: 5 infer,
+  25 evaluate, 16 compare.
+
+Open (Q7): a state mode together with `init_fill` gated or always is refused, provisionally, in
+`check_variant` (`deep_lst/launch.py`) and in `deep_lst/inference/run.py`. A state mode in
+training is not guarded (docstring of `overrides.py`). The campaign has not been launched.
 
 **S6. 3-hourly forcing.** The aggregation and disaggregation functions with their tests, and
 mode *source* for a series on valid time. Arm A' degrades every variable that arm B takes from

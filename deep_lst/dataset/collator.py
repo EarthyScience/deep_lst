@@ -33,13 +33,13 @@ class Collator:
             return td
 
         batch_size = td.batch_size[0]
-        return TensorDict(
-            {
-                "y_prog": self._pack(td, self.packing_keys["state_keys"]),
-                "X_dyn": self._pack(td, self.packing_keys["input_keys"]),
-                "X_dyn_ctx": self._pack(td, self.packing_keys["forcing_context_keys"]),
-                "spatial_idx": td["spatial_idx"],
-                "time_idx": td["time_idx"],
-            },
-            batch_size=[batch_size],
-        )
+        packed = {
+            "y_prog": self._pack(td, self.packing_keys["state_keys"]),
+            "X_dyn": self._pack(td, self.packing_keys["input_keys"]),
+            "X_dyn_ctx": self._pack(td, self.packing_keys["forcing_context_keys"]),
+            "spatial_idx": td["spatial_idx"],
+            "time_idx": td["time_idx"],
+        }
+        if "observed_keys" in self.packing_keys:  # a state override: the stored observations
+            packed["y_obs"] = self._pack(td, self.packing_keys["observed_keys"])
+        return TensorDict(packed, batch_size=[batch_size])

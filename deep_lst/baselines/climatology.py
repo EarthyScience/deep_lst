@@ -90,6 +90,32 @@ def anomaly_statistics(daily_anom, day_dates):
     }
 
 
+def smoothed_hourly_climatology(values, doys, hours, window_days):
+    """Smoothed hourly climatology of a series: per (day of year, hour) the NaN-mean over the
+    hours of that hour of day whose day of year lies within ±window_days, circular over 366.
+
+    values: (n_cells, n_times); doys (1..366) and hours (0..23) of its times, (n_times,).
+    Returns (367, 24, n_cells) float64, indexed [day of year, hour, cell]; row 0 and every
+    (day, hour) without a value are NaN. Used by the climatology baseline and by the source
+    `climatology` of the input overrides (deep_lst/dataset/forcing_sources.py)."""
+    n_cells = values.shape[0]
+    clim = np.full((367, 24, n_cells), np.nan, dtype=np.float64)
+    for hour in range(24):
+        hour_mask = hours == hour
+        if hour_mask.sum() == 0:
+            continue
+        values_hour = values[:, hour_mask]  # (n_cells, n_h)
+        doys_h = doys[hour_mask]  # (n_h,)
+        for doy in range(1, 366 + 1):
+            offsets = np.arange(-window_days, window_days + 1)
+            target_doys = ((doy - 1 + offsets) % 366) + 1  # 1-based, circular
+            in_window = np.isin(doys_h, target_doys)
+            if in_window.sum() == 0:
+                continue
+            clim[doy, hour, :] = np.nanmean(values_hour[:, in_window], axis=1)
+    return clim
+
+
 def window_anomaly_statistics(hourly_anom, timestamps, lons, var_name):
     """Reference-period statistics of the daily anomalies (anomaly_statistics) for all hours
     and for the solar day and night windows of the verification masks, per calendar month.
@@ -183,20 +209,7 @@ class ClimatologyExtractor(BaselineExtractor):
                 self.clim[doy, hour, :] = np.nanmean(train_lst[:, mask], axis=1)
 
     def _build_smoothed_hourly_climatology(self, train_lst, doys, hours):
-        self.clim = np.full((367, 24, self.n_pixels), np.nan, dtype=np.float64)
-        for hour in range(24):
-            hour_mask = hours == hour
-            if hour_mask.sum() == 0:
-                continue
-            lst_hour = train_lst[:, hour_mask]  # (n_pixels, n_h)
-            doys_h = doys[hour_mask]  # (n_h,)
-            for doy in range(1, 366 + 1):
-                offsets = np.arange(-self.window_days, self.window_days + 1)
-                target_doys = ((doy - 1 + offsets) % 366) + 1  # 1-based, circular
-                in_window = np.isin(doys_h, target_doys)
-                if in_window.sum() == 0:
-                    continue
-                self.clim[doy, hour, :] = np.nanmean(lst_hour[:, in_window], axis=1)
+        self.clim = smoothed_hourly_climatology(train_lst, doys, hours, self.window_days)
 
     def _lookup_climatology(self, test_timestamps):
         result = np.full((len(test_timestamps), self.n_pixels), np.nan, dtype=np.float32)

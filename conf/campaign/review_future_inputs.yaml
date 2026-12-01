@@ -1,10 +1,14 @@
-# Inputs that have no future values in an operational forecast: the reference MLP with the
-# soil state and the vegetation cover held at their value at the init time, next to its plain
-# forecast. Every variant has its own folder in the run,
-# results/analyses/<variant>/<eval>/, laid out like an eval folder.
+# Inputs that have no future values in an operational forecast, and the init state replaced by
+# the climatology: the reference MLP with the soil state and the vegetation cover held at their
+# value at the init time, the LST state from the smoothed climatology (C1), and every ERA5 and
+# ERA5-Land input after the init from its hourly climatology (reviewer 2, point 2b), next to its
+# plain forecast. Every variant has its own folder in the run,
+# results/analyses/<variant>/<eval>/, laid out like an eval folder. The comparison of the arms,
+# every arm on the samples of the plain forecast, is in
+# results/campaigns/review_future_inputs/<eval>/.
 # Keys and stages: deep_lst/launch.py. Modes of an override: deep_lst/dataset/overrides.py.
-#   python -m deep_lst.launch review_inputs --dry-run
-stages: [infer, evaluate]
+#   python -m deep_lst.launch review_future_inputs --dry-run
+stages: [infer, evaluate, compare]
 runs: [v19_mlp_rollout_smoothl1_h24_full]
 evals: [eval_mtg_new_val]
 variants:
@@ -14,3 +18,15 @@ variants:
   fvc_persist:    # fraction of vegetation cover of SEVIRI
     overrides:
       - {modality: seviri, variables: [FVC], mode: persist_init}
+  lst_climatology:       # C1: the LST lookback and the start state from the smoothed climatology
+    overrides:
+      - {modality: seviri, variables: [LST], mode: climatology}
+  lst_mask:              # C1: no LST lookback, the start state from the smoothed climatology
+    overrides:
+      - {modality: seviri, variables: [LST], mode: mask}
+  forcing_climatology:   # 2b: every ERA5 and ERA5-Land input after the init from its climatology
+    overrides:
+      - {modality: era5, variables: [sp, u10, v10, ssrd, strd, tp, tcwv, tcc], mode: source, source: climatology}
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2, t2m, d2m], mode: source, source: climatology}
+compare:
+  reference: v19_mlp_rollout_smoothl1_h24_full   # the plain forecast
