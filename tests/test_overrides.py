@@ -8,8 +8,13 @@ Covered:
   - the packed batch: step input and forcing history carry the same override
   - source: the hours after init come from the forcing source; a missing init, a wrong
     length and a value that is not finite raise; a source is built once
+  - state modes: climatology replaces the state up to and including the init, mask leaves the
+    lookback missing and starts from the climatology; the hours after the init stay as stored,
+    the unchanged channel is kept as <var>_observed and packed into y_obs; a missing
+    climatology stays missing; the climatology is built once for state and forcing entries
   - the config validation refuses what cannot be overridden, before any data is read
   - split_views hands the overrides to every view, and no key without them
+  - every variant of the campaign review_future_inputs passes the config validation
 """
 
 from pathlib import Path
@@ -17,12 +22,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 import torch
+import yaml
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
 from deep_lst.dataset import overrides as overrides_module
 from deep_lst.dataset.collator import Collator
 from deep_lst.dataset.dataset import STORE_EPOCH_OFFSET, MultimodalDataset
+from deep_lst.dataset.forcing_sources import ClimatologySource
 from deep_lst.dataset.overrides import Override, build_overrides, check_overrides
 from deep_lst.utils.config import get_packing_keys, split_views, validate_config
 
@@ -309,6 +316,127 @@ def test_a_source_is_built_once_and_can_be_named_by_its_import_path(monkeypatch)
     assert first.variables == ["swvl1"] and second.variables == ["stl1"]
 
 
+# ── state modes ───────────────────────────────────────────────────────────────
+
+MISSING_CLIMATOLOGY = (1, 26)  # (row, preload hour) without a climatology: 02 UTC of day 2
+
+
+def synthetic_climatology():
+    """A ClimatologySource on the 96 hours of the test preload. The climatology of LST at
+    preload hour h of row r is 9000 + 100 * r + h, except at MISSING_CLIMATOLOGY; that of
+    era5_land.swvl1 is 6000 + 100 * r + h."""
+    hours_on_axis = torch.arange(N_HOURS)
+    days = 1 + torch.div(hours_on_axis, 24, rounding_mode="floor")
+    hours = hours_on_axis % 24
+    tables = {}
+    for modality, variable, offset in (("seviri", "LST", 9000.0), ("era5_land", "swvl1", 6000.0)):
+        table = torch.full((367, 24, 2), float("nan"))
+        for row in (0, 1):
+            table[days, hours, row] = offset + 100 * row + hours_on_axis.float()
+        tables[modality] = {variable: table}
+    row, hour = MISSING_CLIMATOLOGY
+    tables["seviri"]["LST"][days[hour], hours[hour], row] = float("nan")
+    return ClimatologySource(tables, days, hours, STORE_EPOCH_OFFSET, [2015])
+
+
+@pytest.fixture
+def climatology_builds(monkeypatch):
+    builds = []
+
+    def build_climatology(shared, paths, view):
+        builds.append(view)
+        return synthetic_climatology()
+
+    monkeypatch.setitem(overrides_module.SOURCE_BUILDERS, "climatology", build_climatology)
+    return builds
+
+
+def state_entries(mode):
+    return [{"modality": "seviri", "variables": ["LST"], "mode": mode}]
+
+
+def state_dataset(mode):
+    return make_dataset(stored_columns(), build_overrides(state_entries(mode), {}, None, VIEW))
+
+
+SAMPLES = [(30, 0), (30, 1), (54, 0), (54, 1)]  # (init hour, row) of the four samples
+
+
+def test_climatology_replaces_the_state_up_to_and_including_the_init(climatology_builds):
+    plain = make_dataset(stored_columns())
+    changed = state_dataset("climatology")
+
+    for index, (init_hour, row) in enumerate(SAMPLES):
+        sample = changed[index]
+        stored = plain[index]["seviri", "LST"].flatten()
+        lst = sample["seviri", "LST"].flatten()
+        hours = torch.arange(init_hour - LOOKBACK, init_hour + 1, dtype=torch.float32)
+        expected = 9000 + 100 * row + hours
+        if row == MISSING_CLIMATOLOGY[0]:
+            expected[hours == MISSING_CLIMATOLOGY[1]] = float("nan")
+        assert_identical(lst[: INIT_SLOT + 1], expected)
+        assert_identical(lst[INIT_SLOT + 1 :], stored[INIT_SLOT + 1 :])  # the targets
+        assert_identical(sample["seviri", "LST_observed"].flatten(), stored)
+        for key in plain[index].keys(include_nested=True, leaves_only=True):
+            if key != ("seviri", "LST"):
+                assert_identical(sample[key], plain[index][key])
+
+
+def test_mask_leaves_the_lookback_missing_and_starts_from_the_climatology(climatology_builds):
+    plain = make_dataset(stored_columns())
+    changed = state_dataset("mask")
+
+    for index, (init_hour, row) in enumerate(SAMPLES):
+        lst = changed[index]["seviri", "LST"].flatten()
+        stored = plain[index]["seviri", "LST"].flatten()
+        assert torch.isnan(lst[:INIT_SLOT]).all()
+        assert lst[INIT_SLOT].item() == 9000 + 100 * row + init_hour
+        assert_identical(lst[INIT_SLOT + 1 :], stored[INIT_SLOT + 1 :])
+        assert_identical(changed[index]["seviri", "LST_observed"].flatten(), stored)
+
+
+def test_a_missing_climatology_stays_missing(climatology_builds):
+    lst = state_dataset("climatology")[1]["seviri", "LST"].flatten()  # init hour 30, row 1
+
+    slot = MISSING_CLIMATOLOGY[1] - (30 - LOOKBACK)
+    assert torch.isnan(lst[slot])
+    assert torch.isfinite(lst[: INIT_SLOT + 1]).sum() == LOOKBACK
+
+
+def test_the_packed_batch_keeps_the_observed_state_as_y_obs(climatology_builds):
+    columns = stored_columns()
+    state_view = {**VIEW, "overrides": state_entries("climatology")}
+    packing = get_packing_keys(state_view)
+    plain = Collator("mlp", get_packing_keys(VIEW))([make_dataset(columns)[index] for index in range(4)])
+    changed = Collator("mlp", packing)([state_dataset("climatology")[index] for index in range(4)])
+
+    assert packing["observed_keys"] == [("seviri", "LST_observed")]
+    assert "observed_keys" not in get_packing_keys(VIEW)
+    assert "y_obs" not in plain.keys()
+    assert_identical(changed["y_obs"], plain["y_prog"])
+    assert_identical(changed["y_prog"][:, INIT_SLOT + 1 :], plain["y_prog"][:, INIT_SLOT + 1 :])
+    assert not torch.equal(changed["y_prog"][:, INIT_SLOT], plain["y_prog"][:, INIT_SLOT])
+    assert_identical(changed["X_dyn"], plain["X_dyn"])
+    assert_identical(changed["X_dyn_ctx"], plain["X_dyn_ctx"])
+
+
+def test_state_and_forcing_entries_share_one_climatology(climatology_builds):
+    entries = [
+        *state_entries("mask"),
+        {"modality": "era5_land", "variables": ["swvl1"], "mode": "source", "source": "climatology"},
+    ]
+
+    built = build_overrides(entries, {}, None, VIEW)
+    forced = make_dataset(stored_columns(), built)
+
+    assert len(climatology_builds) == 1
+    assert built["seviri"][0].source is built["era5_land"][0].source
+    swvl1 = forced[3]["era5_land", "swvl1"].flatten()  # init hour 54, row 1
+    leads = torch.arange(55, 55 + HORIZON, dtype=torch.float32)
+    assert_identical(swvl1[INIT_SLOT + 1 :], 6000 + 100 + leads)
+    assert "swvl1_observed" not in forced[3]["era5_land"].keys()  # only a state mode keeps it
+
+
 # ── config ────────────────────────────────────────────────────────────────────
 
 
@@ -357,6 +485,10 @@ def test_overrides_reach_every_view():
         ({"modality": "era5", "variables": ["tp"], "mode": "persist_init", "source": "x"}, "unknown \\['source'\\]"),
         ({"modality": "era5", "variables": ["tp"], "mode": "source"}, "missing \\['source'\\]"),
         ({"modality": "era5", "variables": ["tp"], "mode": "source", "source": "nowhere"}, "no forcing source"),
+        ({"modality": "seviri", "variables": ["LST"], "mode": "source", "source": "climatology"}, "state of the model"),
+        ({"modality": "era5", "variables": ["tp"], "mode": "climatology"}, "not a state of the model"),
+        ({"modality": "seviri", "variables": ["FVC"], "mode": "mask"}, "not a state of the model"),
+        ({"modality": "seviri", "variables": ["LST"], "mode": "mask", "source": "x"}, "unknown \\['source'\\]"),
     ],
 )
 def test_overrides_that_cannot_be_served_are_refused_with_the_config(entry, message):
@@ -367,11 +499,7 @@ def test_overrides_that_cannot_be_served_are_refused_with_the_config(entry, mess
 
 
 def test_the_overrides_of_the_review_are_accepted():
-    config = train_config(
-        [
-            {"modality": "era5_land", "variables": ["stl1", "stl2", "swvl1", "swvl2"], "mode": "persist_init"},
-            {"modality": "seviri", "variables": ["FVC"], "mode": "persist_init"},
-        ]
-    )
+    campaign = yaml.safe_load((CONF_DIR / "campaign" / "review_future_inputs.yaml").read_text())
 
-    validate_config(config)
+    for variant, settings in campaign["variants"].items():
+        validate_config(train_config(settings["overrides"]))

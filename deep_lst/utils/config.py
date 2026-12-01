@@ -3,7 +3,7 @@ import importlib
 
 import torch
 
-from deep_lst.dataset.overrides import check_overrides
+from deep_lst.dataset.overrides import check_overrides, observed_name, state_override_keys
 from deep_lst.lit_module import LitModelModule
 from deep_lst.utils.io import ExperimentPaths, default_sources
 
@@ -351,18 +351,32 @@ def get_packing_keys(dataset_config: dict) -> dict:
       state_keys           prognostics THEN diagnostics  -> y_prog channels (prog-first)
       input_keys           all `inputs`                  -> X_dyn channels (step forcings)
       forcing_context_keys context_vars minus prognostics -> X_dyn_ctx channels (window)
+      observed_keys        only with a state override (overrides.STATE_MODES): the state
+                           keys, each changed state replaced by its unchanged channel
+                           <var>_observed               -> y_obs channels (stored observations)
     """
     base = get_keys_from_config(dataset_config)
     prognostic_keys = base["prognostic_keys"]
     context_pairs = get_context_var_pairs(dataset_config)
     forcing_context_keys = [pair for pair in context_pairs if pair not in prognostic_keys]
-    return {
-        "state_keys": prognostic_keys + base["diagnostic_keys"],
+    state_keys = prognostic_keys + base["diagnostic_keys"]
+    packing = {
+        "state_keys": state_keys,
         "input_keys": base["in_keys"],
         "forcing_context_keys": forcing_context_keys,
         "n_prognostic": len(prognostic_keys),
         "n_diagnostic": len(base["diagnostic_keys"]),
     }
+    changed_states = state_override_keys(dataset_config.get("overrides"))
+    if changed_states:
+        observed_keys = []
+        for modality, var in state_keys:
+            if (modality, var) in changed_states:
+                observed_keys.append((modality, observed_name(var)))
+            else:
+                observed_keys.append((modality, var))
+        packing["observed_keys"] = observed_keys
+    return packing
 
 
 def build_model(config: dict, dataset_config: dict, lookback: int, paths=None):

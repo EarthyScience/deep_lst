@@ -371,6 +371,9 @@ def test_another_init_fill_is_a_variant(paths):
     assert not [name for name in by_name if name.endswith("as_trained")]
 
 
+STATE_CLIMATOLOGY = [{"modality": "seviri", "variables": ["LST"], "mode": "climatology"}]
+
+
 @pytest.mark.parametrize(
     "settings, message",
     [
@@ -378,6 +381,8 @@ def test_another_init_fill_is_a_variant(paths):
         ({"init_fill": "always"}, "needs a run trained with"),
         ({"overrides": [{"modality": "seviri", "variables": ["LST"], "mode": "persist_init"}]}, "state of the model"),
         ({"overrides": [{"modality": "era5", "variables": ["skt"], "mode": "persist_init"}]}, "not read from a store"),
+        ({"overrides": [{"modality": "era5", "variables": ["tp"], "mode": "climatology"}]}, "not a state of the model"),
+        ({"overrides": STATE_CLIMATOLOGY, "init_fill": "gated"}, "needs init_fill none"),
     ],
 )
 def test_variant_the_run_cannot_serve_is_refused(paths, settings, message):
@@ -386,6 +391,18 @@ def test_variant_the_run_cannot_serve_is_refused(paths, settings, message):
 
     with pytest.raises(ValueError, match=f"variant changed: .*{message}"):
         launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+
+
+def test_a_state_mode_on_a_run_trained_with_an_init_fill_needs_init_fill_none(paths):
+    existing_run(paths, "old_run", "config_v1_mlp_gated.yml")  # trained with init_fill gated
+    refused = variant_campaign({"changed": {"overrides": STATE_CLIMATOLOGY}})
+    accepted = variant_campaign({"changed": {"overrides": STATE_CLIMATOLOGY, "init_fill": "none"}})
+
+    with pytest.raises(ValueError, match="variant changed: .*needs init_fill none, got gated"):
+        launch.plan_campaign(refused, ("infer", "evaluate"), False, paths)
+    jobs, _ = launch.plan_campaign(accepted, ("infer", "evaluate"), False, paths)
+    infer = {job.name: job for job in jobs}[f"infer_old_run_{HOLDOUT}_changed"]
+    assert "init_fill=none" in infer.command
 
 
 @pytest.mark.parametrize(

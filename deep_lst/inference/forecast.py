@@ -9,6 +9,7 @@ import zarr
 from torch.utils.data import DataLoader
 from tqdm import tqdm
 
+from deep_lst.dataset.overrides import state_override_keys
 from deep_lst.utils import ExperimentPaths, StatsZarrNormalizer
 from deep_lst.utils.io import stats_spatial
 from deep_lst.utils.spatial import pixel_grid
@@ -104,6 +105,7 @@ class Forecast:
             normaliser=self.normaliser,
             init_fill=self.init_fill,
             nowcast=self.nowcast,
+            replaced_states=state_override_keys(self.config.get("overrides")),
             **self.config["seviri"],
         )
 
@@ -407,7 +409,13 @@ class Forecast:
         (preds, obs, filled) dicts, denormalised, one entry per variable: preds and obs of
         shape (B, horizon + 1), lead 0 being the state the rollout starts from and the init
         observation (for a diagnostic var: the nowcast, NaN without init_fill); filled of
-        shape (B,) per prognostic, True where the start state is the model's own estimate."""
+        shape (B,) per prognostic, True where the start state is the model's own estimate.
+
+        A state override (deep_lst/dataset/overrides.py, modes climatology and mask) changes the
+        state up to the init in y_prog; the batch then carries the unchanged state as y_obs, and
+        the observations are written from it. replaced_states names the (modality, var) it
+        changes: their start state is never the observation, so every init with a forecast
+        (a finite start state) is recorded as filled."""
         prog_keys = td_keys["prognostic_keys"]
         diag_keys = td_keys.get("diagnostic_keys", [])
         nP = len(prog_keys)
@@ -438,6 +446,8 @@ class Forecast:
         if init_fill != "none" and len(fill_channels) < nP:
             raise ValueError("init_fill needs a diagnostic copy of every prognostic (conf/data/*_joint.yaml)")
         nowcast_start = 1 if nowcast == "analysis" else 0  # first window hour of the nowcast forward
+        replaced_states = kwargs.get("replaced_states") or []
+        replaced_channels = [c for c, key in enumerate(prog_keys) if (key[0], key[1]) in replaced_states]
 
         with torch.no_grad():
             for batch in tqdm(loader, desc="Predicting (rollout)"):
@@ -455,8 +465,10 @@ class Forecast:
                 batch_obs = {var: [] for var in all_vars}
 
                 # ---------- lead 0: the state the rollout starts from ----------
-                observed_init = y_prog[:, lookback, ..., :nP]
-                start_state = observed_init.clone()
+                observed = batch["y_obs"] if "y_obs" in batch.keys() else y_prog  # y_obs: a state override
+                observed_init = observed[:, lookback, ..., :nP]
+                start_input = y_prog[:, lookback, ..., :nP]
+                start_state = start_input.clone()
                 filled = torch.zeros_like(observed_init, dtype=torch.bool)
                 nowcast = None
                 if init_fill != "none":
@@ -467,16 +479,18 @@ class Forecast:
                         )
                     nowcast = out0.float()
                     for c, d in fill_channels:
-                        missing = torch.isnan(observed_init[..., c])
+                        missing = torch.isnan(start_input[..., c])
                         filled[..., c] = missing if init_fill == "gated" else torch.ones_like(missing)
-                        start_state[..., c] = torch.where(filled[..., c], nowcast[..., d], observed_init[..., c])
+                        start_state[..., c] = torch.where(filled[..., c], nowcast[..., d], start_input[..., c])
                     state_rollout[:, lookback, ..., :nP] = start_state  # prior and window end of step 1
+                for c in replaced_channels:  # the start state is the override's, not the observation
+                    filled[..., c] = torch.isfinite(start_state[..., c])
 
                 for c, var in enumerate(prog_vars):
                     batch_preds[var].append(start_state[..., c].squeeze((-2, -1)))
                     batch_obs[var].append(observed_init[..., c].squeeze((-2, -1)))
                 for c, var in enumerate(diag_vars):
-                    target0 = y_prog[:, lookback, ..., nP + c]
+                    target0 = observed[:, lookback, ..., nP + c]
                     lead0 = nowcast[..., nP + c] if nowcast is not None else torch.full_like(target0, float("nan"))
                     batch_preds[var].append(lead0.squeeze((-2, -1)))
                     batch_obs[var].append(target0.squeeze((-2, -1)))

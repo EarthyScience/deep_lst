@@ -551,7 +551,10 @@ on; off = drivers only), hidden from t0+1 on because it is never carried.
 Every rollout store written since 2026-10-23 has a uniform lead axis 0..H: lead 0 holds the state
 the rollout started from (`LST_pred`), the init observation (`LST_obs`), the nowcast (`LST_diag_pred`,
 NaN without filling) and a boolean `LST_init_filled` per init and pixel. The evaluation drops lead 0,
-so scores are unchanged, and older stores remain readable. Compare filling runs to observation-
+so scores are unchanged, and older stores remain readable. A variant with a state mode
+(`climatology`, `mask`) starts every forecast from the climatology: its `LST_init_filled` is True
+wherever it has a forecast, as in an `init_fill: always` run, and its `LST_obs` at lead 0 is
+still the init observation. Compare filling runs to observation-
 anchored runs in the `init_obs` window (`--windows all init_obs init_gap init_filled`), and read the
 dependence on the gap length from the `gap_*` windows (tables `scores_gap`, `skill_gap`).
 
@@ -629,7 +632,7 @@ experiments/<run>/<version>/results/analyses/<variant>/<eval>/
 variant in their name (`infer_<run>_<eval>_<variant>`), a stage whose output exists in the
 folder of the variant is skipped. By hand, a variant is `variant=<name>` with `overrides=...`
 or `init_fill=...` for `deep_lst/infer.py`, and `--variant <name>` for the verify passes and
-`deep_lst/evaluate.py`. `conf/campaign/review_inputs.yaml` is an example.
+`deep_lst/evaluate.py`. `conf/campaign/review_future_inputs.yaml` is an example.
 
 ### 5.10 Comparing arms (stage `compare`)
 
