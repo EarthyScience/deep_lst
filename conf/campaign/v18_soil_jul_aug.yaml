@@ -1,0 +1,16 @@
+# Development comparison of S4: the v18 MLP on the sample set of the forecast-forcing arms, its
+# plain forecast against the soil state of ERA5-Land held at the init time. The run was
+# trained with init_fill none and has no diagnostic copy of LST, so a gated variant is refused.
+# Keys and stages: deep_lst/launch.py.
+#   python -m deep_lst.launch v18_soil_jul_aug --dry-run
+stages: [infer, evaluate, compare]
+runs: [v18_mlp_smoothl1_h24_full]
+evals: [eval_mtg_new_val_jul_aug]
+slurm: {infer: cpu_infer}
+variants:
+  soil_persist:   # soil temperature and soil moisture of ERA5-Land, both layers
+    overrides:
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+compare:
+  reference: v18_mlp_smoothl1_h24_full
+  group_by: [init_hour, init_month, solar_hour]

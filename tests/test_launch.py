@@ -477,3 +477,96 @@ def test_analyse_needs_analyses_that_exist():
     campaign["analyses"] = ["no_such_analysis"]
     with pytest.raises(ValueError, match="no analysis"):
         launch.check_campaign(campaign)
+
+
+# ── stage compare ─────────────────────────────────────────────────────────────
+
+JUL_AUG = "eval_mtg_new_val_jul_aug"
+
+
+@pytest.fixture
+def compare_paths(tmp_path):
+    return ExperimentPaths(experiment_root=tmp_path / "experiments", results_root=tmp_path / "results")
+
+
+def compare_campaign(**compare):
+    campaign = {
+        "stages": ["infer", "evaluate", "compare"],
+        "runs": ["old_run"],
+        "evals": [JUL_AUG],
+        "variants": {"soil_persist": {"overrides": SOIL_OVERRIDES}},
+    }
+    if compare:
+        campaign["compare"] = compare
+    return campaign
+
+
+def test_arm_is_verified_on_the_reference_after_both_inferences(compare_paths):
+    existing_run(compare_paths, "old_run")  # no forecast on the July-August set yet
+
+    jobs, _ = launch.plan_campaign(compare_campaign(), launch.STAGES[1:3] + ("compare",), False, compare_paths, "dev")
+
+    by_name = {job.name: job for job in jobs}
+    plain, variant = f"old_run_{JUL_AUG}", f"old_run_{JUL_AUG}_soil_persist"
+    for prefix in launch.MASKED_PASSES:
+        masked = by_name[f"{prefix}_dev_{variant}"]
+        assert masked.stage == "compare"
+        assert masked.after == [f"infer_{variant}", f"infer_{plain}"]  # the arm and its mask
+        assert masked.command[masked.command.index("--campaign") + 1] == "dev"
+        assert masked.command[masked.command.index("--mask") + 1] == "old_run"
+    compare = by_name[f"compare_dev_{JUL_AUG}"]
+    assert compare.after == [f"{prefix}_{plain}" for prefix in ("vinit", "vanom", "vdiur")] + [
+        f"{prefix}_dev_{variant}" for prefix in launch.MASKED_PASSES
+    ]
+    arms = compare.command[compare.command.index("--arms") + 1 :]
+    assert arms == ["old_run", "old_run/soil_persist"]
+    masked_names = [job.name for job in jobs if job.stage == "compare" and job is not compare]
+    assert masked_names == [f"{prefix}_dev_{variant}" for prefix in launch.MASKED_PASSES]  # none for the reference
+
+
+def test_compare_passes_its_block_and_its_reference(compare_paths):
+    existing_run(compare_paths, "old_run")
+    campaign = compare_campaign(reference="old_run/soil_persist", metrics=["rmse", "acc"], days=[1, 6])
+
+    jobs, _ = launch.plan_campaign(campaign, ("infer", "evaluate", "compare"), False, compare_paths, "dev")
+
+    compare = jobs[-1]
+    assert compare.command[compare.command.index("--arms") + 1 :][:2] == ["old_run/soil_persist", "old_run"]
+    assert compare.command[compare.command.index("--metrics") + 1 : compare.command.index("--metrics") + 3] == [
+        "rmse",
+        "acc",
+    ]
+    masked = [job for job in jobs if job.name.startswith("cinit_")]
+    assert [job.name for job in masked] == [f"cinit_dev_old_run_{JUL_AUG}"]  # the plain forecast is the arm now
+
+
+def test_compare_needs_a_verified_reference_and_two_arms(compare_paths):
+    existing_run(compare_paths, "old_run")
+    jobs, skipped = launch.plan_campaign(compare_campaign(), ("compare",), False, compare_paths, "dev")
+    assert jobs == []
+    assert "has no" in skipped[-1]
+
+    campaign = compare_campaign()
+    del campaign["variants"]
+    jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate", "compare"), False, compare_paths, "dev")
+    assert "fewer than two arms" in skipped[-1]
+
+
+@pytest.mark.parametrize(
+    "compare, message",
+    [
+        ({"reference": "old_run/no_such_variant"}, "no arm"),
+        ({"metrics": ["crps"]}, "compare.metrics"),
+        ({"group_by": ["valid_month"]}, "compare.group_by"),
+        ({"order": ["old_run"]}, "unknown keys"),
+    ],
+)
+def test_malformed_compare_block_is_refused(compare_paths, compare, message):
+    existing_run(compare_paths, "old_run")
+    with pytest.raises(ValueError, match=message):
+        launch.plan_campaign(compare_campaign(**compare), ("infer", "compare"), False, compare_paths, "dev")
+
+
+def test_compare_needs_the_campaign_name(compare_paths):
+    with pytest.raises(ValueError, match="name of the campaign"):
+        launch.plan_campaign(compare_campaign(), ("compare",), False, compare_paths)

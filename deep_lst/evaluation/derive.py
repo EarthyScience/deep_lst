@@ -116,7 +116,10 @@ def diurnal_scores(diurnal, groups):
     and the per-pixel NSE (model and references) and ACC (model) as the median over the
     group's pixels, cells with fewer than MIN_CELL_SAMPLES samples left out; per day the
     amplitude RMSE and bias of all of them pooled over the pixels, with the mean observed
-    amplitude. Returns a (group, ...) set."""
+    amplitude. Sums per month of the init (verif_diurnal) are pooled over the months first,
+    so every score is that of the whole period. Returns a (group, ...) set."""
+    if "month" in diurnal.dims:
+        diurnal = diurnal.sum("month")
     references = [name for name in DIURNAL_REFERENCES if f"se_{name}" in diurnal]
     per_group = []
     for group in groups:
@@ -209,6 +212,8 @@ def derive_verif_products(args):
     has_moments = all(name in anom for name in MOMENT_NAMES)
     if has_moments:
         moments = anom[MOMENT_NAMES]
+        if "init" in moments.dims:  # sums per init (verif_anom): pool the inits before any score
+            moments = moments.sum("init")
         acc_hourly, r2_hourly = anomaly_scores(moments)
         # Same statistic as climpred's pearson_r over (init, pixel); a mismatch beyond
         # float32 noise means the joint-validity masks disagree.

@@ -1,0 +1,21 @@
+# @package _global_
+# The sample set of the forecast-forcing arms: the 500 validation sites of eval_mtg_new_val in
+# July and August 2024, inits at 00 and 12 UTC, leads to 144 h (the reach of the IFS forecast).
+# It shares the baselines of its selection, eval_mtg_new_val.
+eval_name: eval_mtg_new_val_jul_aug
+inference_horizon: 144
+
+splits:
+  test:
+    spatial: eval_mtg_new_val
+    temporal: test_jul_aug   # every hour of 1 July to 31 August 2024
+    anchor: mtg
+    init_hours: [0, 12]
+
+# What deep_lst/launch.py verifies on this eval set: window sets or single windows of
+# deep_lst/evaluation/masks.py, the memory of one verify pass, and the reference forecasts
+# (reviewer item A4: no ERA5-Land skin temperature next to forecast forcing).
+verification:
+  windows: [plain, kg]
+  memory: 64G
+  baselines: [clim_smooth, persistence]

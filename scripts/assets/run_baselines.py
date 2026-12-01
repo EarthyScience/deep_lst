@@ -67,9 +67,9 @@ def build_config(region: str):
 def main():
     args = parse_args()
     config = build_config(args.region)
-    # The files are named as the verification looks them up for this eval set, which is not
-    # always the name of its pixel selection (zambia reads eval_zambia, eval_mtg_val its own
-    # validation-year files).
+    # The files are named as the verification looks them up for this eval set: by its pixel
+    # selection, shared by every eval set on that selection. They hold one test year; the
+    # verification refuses them for an eval set of another year (eval_mtg_val, eval_mtg_new).
     store_key = args.out_key or ExperimentPaths.baseline_spatial(args.region)
 
     paths = ExperimentPaths.from_config(config.get("paths"))

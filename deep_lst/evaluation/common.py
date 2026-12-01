@@ -1,11 +1,12 @@
 import argparse
+import re
 
 import climpred
 import numpy as np
 import xarray as xr
 import yaml
 
-from deep_lst.utils.io import ExperimentPaths
+from deep_lst.utils.io import ExperimentPaths, arm_name, eval_set_config, split_arm
 
 from .cubes import (
     anomaly_ensemble,
@@ -103,27 +104,99 @@ def build_parser(extra_windows=()):
         action="store_true",
         help="Add the twelve single-month windows m01-m12 (month-by-month maps); verif_pixel then writes by_pixel_monthly.nc.",
     )
+    parser.add_argument(
+        "--campaign",
+        type=str,
+        default=None,
+        help="Verify the forecast as an arm of this campaign, on the samples of --mask; the outputs go to "
+        "results/campaigns/<campaign>/<eval_name>/arms/<arm>/, never next to the store (deep_lst/launch.py).",
+    )
+    parser.add_argument(
+        "--mask",
+        type=str,
+        default=None,
+        help="With --campaign: the reference arm, <run> or <run>/<variant>. Only the samples where its forecast "
+        "store has a forecast are verified.",
+    )
     return parser
 
 
-def baseline_files(paths, spatial):
-    return {
+# The reference forecasts a verification can score, in the order of every table and figure.
+BASELINES = ("clim_smooth", "persistence", "era5land")
+# The ones every verification scores: the anomalies, the maps and the forecast limit rest on
+# the climatology, the site figures and the gifs on persistence as well.
+REQUIRED_BASELINES = ("clim_smooth", "persistence")
+
+
+def baseline_files(paths, spatial, names=BASELINES):
+    """Files of the reference forecasts `names` on a selection, {name: path}."""
+    files = {
         "clim_smooth": paths.climatology_path(spatial, "smoothed_hourly"),
         "persistence": paths.persistence_path(spatial),
         "era5land": paths.modality_baseline_path("era5_land", spatial),
     }
+    return {name: files[name] for name in names}
+
+
+def reference_baselines(eval_name):
+    """The reference forecasts of an eval set: verification.baselines of conf/eval/<eval_name>.yaml
+    in the order of BASELINES, all of BASELINES where the set names none or has no eval file."""
+    eval_set = eval_set_config(re.sub(r"_s\d+$", "", eval_name)) or {}
+    named = (eval_set.get("verification") or {}).get("baselines")
+    if named is None:
+        return list(BASELINES)
+    unknown = [name for name in named if name not in BASELINES]
+    if unknown:
+        raise ValueError(f"eval set {eval_name}: unknown baselines {unknown}; known are {list(BASELINES)}")
+    missing = [name for name in REQUIRED_BASELINES if name not in named]
+    if missing:
+        raise ValueError(f"eval set {eval_name}: the baselines must include {missing}")
+    return [name for name in BASELINES if name in named]
+
+
+def diurnal_by_month(eval_name):
+    """Whether the diurnal sums of an eval set keep the month of the init:
+    verification.diurnal_months of conf/eval/<eval_name>.yaml; by default yes on site selections
+    and no on the dense regions (anchor seviri), where the month would multiply a large file
+    by twelve. Yes for an eval name without an eval file."""
+    eval_set = eval_set_config(re.sub(r"_s\d+$", "", eval_name))
+    if eval_set is None:
+        return True
+    named = (eval_set.get("verification") or {}).get("diurnal_months")
+    if named is not None:
+        return bool(named)
+    return eval_set["splits"]["test"].get("anchor", "mtg") != "seviri"
+
+
+def mask_to_arm(args, initilised):
+    """The forecast of `initilised` where the store of the reference arm (--mask) has one:
+    an arm of a campaign verified on the samples of the reference."""
+    if args.mask is None:
+        return initilised
+    run, variant = split_arm(args.mask)
+    store = args.paths.results_dir(run, args.version, args.eval_name, variant) / "forecast.zarr"
+    reference = prepare_initialised(xr.open_dataset(store))["LST"]
+    for coord in ("init", "lead", "pixel"):
+        if not np.array_equal(reference[coord].values, initilised[coord].values):
+            raise ValueError(f"{store} has other {coord} values than the forecast verified")
+    masked = initilised.copy()
+    masked["LST"] = initilised["LST"].where(reference.notnull().values)
+    return masked
 
 
 def setup_verif(extra_windows=()):
     args = build_parser(extra_windows).parse_args()
+    if (args.campaign is None) != (args.mask is None):
+        raise ValueError("--campaign and --mask go together: an arm is verified on the samples of the reference")
     args.windows = args.windows + register_month_windows(args.months)
     if args.monthly:
         args.windows = args.windows + MONTHLY_WINDOWS
     args.paths = ExperimentPaths()
     args.spatial = args.paths.baseline_spatial(args.eval_name)
+    args.baselines = reference_baselines(args.eval_name)
 
     forecast = xr.open_dataset(forecast_path(args))
-    initilised = prepare_initialised(forecast)
+    initilised = mask_to_arm(args, prepare_initialised(forecast))
     initilised = attach_classes(initilised, args.paths.spatial_indices_path(args.spatial))
     obs = obs_series(forecast)
     lookback = lookback_hours(args.paths, args.experiment, args.version)
@@ -145,12 +218,20 @@ def forecast_path(args):
 
 
 def verification_dir(args, kind):
+    """The folder of the outputs of a verification: next to the store, or, for an arm of a
+    campaign verified on the samples of the reference (--campaign), in the campaign's folder."""
     variant = getattr(args, "variant", None)
+    campaign = getattr(args, "campaign", None)
+    if campaign is not None:
+        arm = arm_name(args.experiment, variant)
+        folder = args.paths.arm_dir(campaign, args.eval_name, arm) / kind
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
     return args.paths.verification_dir(args.experiment, args.version, args.eval_name, kind, variant)
 
 
 def build_ensembles(args, initilised, obs):
-    files = baseline_files(args.paths, args.spatial)
+    files = baseline_files(args.paths, args.spatial, args.baselines)
     cubes = np.stack([baseline_cube(path, initilised) for path in files.values()])
     # Score the baselines on the model's samples only. The rollout issues no forecast from a
     # cloudy init hour (NaN seed state), so without this mask climpred averages each baseline

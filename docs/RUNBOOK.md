@@ -134,14 +134,14 @@ assets/
   spatial/    indices_<name>.npz              which pixels   (per selection / evaluation set)
   temporal/   time_indices_<split>.npz        which hours    (fixed)
   statistics/ <modality>_stats_<name>.zarr    normalisation  (per training selection)
-  baselines/  <kind>/<name>.nc                reference forecasts (per evaluation set)
+  baselines/  <kind>/<name>.nc                reference forecasts (per selection of an evaluation set)
   static/     <kind>_init_state_<name>.nc     site states at init (optional, verification only)
 ```
 
 The important dependency: **statistics and the preload cache are keyed on the training
 selection.** A new selection needs new statistics (section 4.4) and builds a new cache
-(section 4.6). Baselines are keyed on evaluation sets and are untouched by a new training
-selection.
+(section 4.6). Baselines are keyed on the pixel selections of the evaluation sets and are
+untouched by a new training selection.
 
 `assets/static/` is optional: the vegetation and hydrological states at init that the
 verification attaches where they exist, written by `scripts/assets/fvc_init_state.py` and
@@ -205,7 +205,16 @@ time axis). The names used by the config are `_temporal_train`, `_temporal_val`,
 `splits.test.temporal` in `conf/train.yaml` and `temporal: statistics` in
 `conf/statistics.yaml`. They are generated with the temporal-selection scripts in
 `eodata_slim/scripts/time_selection/` and provided together with the other assets; you should
-not need to regenerate them.
+not need to regenerate them. A period inside an existing split is written by
+`scripts/assets/temporal_period.py`, which needs no eodata, for example the July and August of
+the test year that `eval_mtg_new_val_jul_aug` reads:
+
+```
+python scripts/assets/temporal_period.py --name test_jul_aug --start 2024-07-01 --end 2024-09-01
+```
+
+It keeps every hour of the parent split (`--parent`, default `test`) in the period, so a bad day
+of the parent stays out, and writes `time_indices_<name>.npz` with its `_meta.json`.
 
 ### 4.6 The preload cache
 
@@ -237,8 +246,13 @@ Old caches are never deleted automatically; watch your tscratch quota.
 are physical reference forecasts per evaluation set, extracted by
 `scripts/assets/run_baselines.py --region <eval name> --test_year <year> --force_sparse` (SLURM
 job: `scripts/assets/run_baselines.sh`; all evaluation sets in use:
-`scripts/assets/launch_baselines.sh`). The files are named as the verification looks them up
-for the evaluation set, and written per pixel like the forecast stores. They are extracted from
+`scripts/assets/launch_baselines.sh`). The files are named after the pixel selection of the
+evaluation set (`splits.test.spatial` of `conf/eval/<eval name>.yaml`), and every evaluation set
+on that selection uses them: `eval_mtg_new_val_jul_aug` those of `eval_mtg_new_val`. An eval
+name without an eval file (results of other branches) is looked up by the name, as before
+(`ExperimentPaths.baseline_spatial`). A file holds one test year; the verification stops when
+it holds none of the valid times of a forecast, as for the sets of the validation year
+`eval_mtg_val` and `eval_mtg_new`. The files are written per pixel like the forecast stores. They are extracted from
 the data stores, so they have to be extracted again when the stores change. Only verification
 and the analyses need them; training does not.
 
@@ -302,6 +316,7 @@ Optional keys of the launch block:
 | `variants: {<variant>: {...}}` | the same run with inputs changed relative to the forecast start, or with another init fill (section 5.9) |
 | `evaluate: {months: [1, 2, 3, 4]}` | verification windows for these months, on top of the windows of the evaluation set |
 | `analyses: [<analysis>]` | with the stage `analyse`: analyses of the run (section 5.8) |
+| `compare: {...}` | with the stage `compare`: the plain forecast and the variants in one table and figure (section 5.10) |
 
 The resources of every kind of job are a profile, `conf/slurm/<profile>.yaml`: `sbatch` options
 and thread settings. Every job runs through `scripts/job.sh`, which activates the venv of the
@@ -455,6 +470,17 @@ python -m deep_lst.evaluate    --experiment <run> --eval_name <eval> --version v
 A fourth pass, `verif_diurnal` (called with `--experiment`, `--eval_name` and `--version`), feeds
 the diurnal figures; `evaluate` skips them when it has not run.
 
+The passes write sums, not scores, into `verif/`, so that scores can be pooled exactly later:
+`by_init.nc` per (window, init, lead), `by_pixel.nc` per (window, lead, pixel), the anomaly
+moments of `anom.nc` per (window, init, lead), and `diurnal.nc` per (month of the init, solar
+hour, forecast day, pixel). `evaluate` pools the init and the month out first; a grouping by
+the month or the hour of the init pools within the group (section 5.10), and a correlation is
+formed from the pooled moments, never averaged. The init dimension makes `anom.nc` of
+`eval_mtg_new_val` (63 windows, 1460 inits) about 1 GB; the month makes `diurnal.nc` twelve
+times larger, 0.3 GB on its 500 sites. The dense regions leave the month out (it would give
+about 10 GB on the 16,240 pixels of `zambia`): `verification.diurnal_months` of the evaluation
+set, `docs/CONFIGURATION.md`, section 5.1.
+
 For the launcher this is the stage `evaluate`: the four passes per run and evaluation set, and
 `evaluate` as a job that depends on them. The windows and the memory of the passes come from
 the `verification` block of the evaluation set (`conf/eval/<eval>.yaml`):
@@ -604,3 +630,43 @@ variant in their name (`infer_<run>_<eval>_<variant>`), a stage whose output exi
 folder of the variant is skipped. By hand, a variant is `variant=<name>` with `overrides=...`
 or `init_fill=...` for `deep_lst/infer.py`, and `--variant <name>` for the verify passes and
 `deep_lst/evaluate.py`. `conf/campaign/review_inputs.yaml` is an example.
+
+### 5.10 Comparing arms (stage `compare`)
+
+The stage `compare` of a campaign puts its arms, the plain forecast of every run and every
+variant (`<run>` and `<run>/<variant>`), into one table and one figure per evaluation set, each
+arm scored on the samples of a reference arm (`docs/CONFIGURATION.md`, section 8.2):
+
+```yaml
+stages: [infer, evaluate, compare]
+runs: [<run>]
+evals: [eval_mtg_new_val_jul_aug]
+variants:
+  soil_persist:
+    overrides:
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+compare:
+  reference: <run>                       # default: the plain forecast of the first run
+  group_by: [init_hour, init_month, solar_hour]
+```
+
+Per evaluation set the stage submits, for every arm but the reference, the verify passes
+`verif_init`, `verif_anom` and `verif_diurnal` once more with `--campaign <campaign> --mask
+<reference>`: they keep the arm's forecast only where the reference has one and write to
+`results/campaigns/<campaign>/<eval>/arms/<arm>/verif/`, never next to the arm's store. Each of
+these jobs (`cinit_`, `canom_`, `cdiur_<campaign>_<run>_<eval>[_<variant>]`) waits for the
+inference of its arm and for that of the reference. The job `compare_<campaign>_<eval>`
+(profile `evaluate`, `deep_lst/evaluation/compare.py`) waits for them and for the verify passes
+of the reference, whose own verification it reads. Its outputs are in
+`results/campaigns/<campaign>/<eval>/` (`docs/CONFIGURATION.md`, section 8.2). A finished arm
+(its three files) and a finished comparison (`compare.csv`) are skipped. By hand:
+
+```
+python -m deep_lst.evaluation.verif_init --experiment <run> --eval_name <eval> --variant <variant> \
+    --windows <windows> --campaign <campaign> --mask <reference>
+python -m deep_lst.evaluation.compare --campaign <campaign> --eval_name <eval> \
+    --arms <reference> <run>/<variant> --group_by init_hour
+```
+
+The first arm after `--arms` is the reference. On the July-August set, the three passes of an
+arm take under one minute each and compare under one minute.

@@ -68,8 +68,16 @@ def baseline_cube(path, initilised):
         raise ValueError(f"{path} pixels do not match the forecast store")
 
     valid = initilised["init"].values[:, None] + initilised["lead"].values[None, :] * np.timedelta64(1, "h")
+    times = series["valid_time"].values
+    # A baseline file of another year (an eval set of the validation year finds the test-year
+    # files of its selection) holds none of the forecast's valid times: stop rather than score
+    # every sample against NaN.
+    if not ((valid >= times[0]) & (valid <= times[-1])).any():
+        raise ValueError(
+            f"{path} spans {times[0]} to {times[-1]}, no valid time of the forecast: a baseline of another year?"
+        )
     series_values = payload(series).values.astype(np.float32)  # LST for clim/persistence, skt for era5land
-    return hourly_gather(series["valid_time"].values, series_values, valid)
+    return hourly_gather(times, series_values, valid)
 
 
 def obs_cube(obs, initilised):

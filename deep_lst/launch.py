@@ -25,11 +25,17 @@ The stages:
               verif_diurnal), then deep_lst/evaluate.py
     analyse   per analysis: deep_lst/analyse.py, one job per step of the analysis
               (deep_lst/analyses/<analysis>), on the eval set the analysis names
+    compare   per eval set: every arm but the reference verified again on the samples of the
+              reference (verif_init, verif_anom, verif_diurnal with --campaign and --mask),
+              then deep_lst/evaluation/compare.py; out: results/campaigns/<name>/<eval>/
 
 chained with afterok: the inference waits for the training, the verify passes for the
 inference, evaluate for the verify passes; the steps of an analysis wait for the inference on
-its eval set and for each other. A stage whose output exists is skipped: the run folder
-(train), forecast.zarr (infer), tables/scores.csv (evaluate), the output of a step (analyse).
+its eval set and for each other; the verify passes of an arm in compare wait for the
+inference of the arm and for that of the reference, compare for them and for the verify passes
+of the reference. A stage whose output exists is skipped: the run folder (train),
+forecast.zarr (infer), tables/scores.csv (evaluate), the output of a step (analyse), the
+verification of an arm and compare.csv (compare).
 --dry-run prints every sbatch line and the number of jobs, and submits nothing.
 
 A variant is the inference of the same checkpoint with something changed: inputs overridden
@@ -56,6 +62,14 @@ the runs:
     runs: [<run>, ...]                 # run names (folders under experiments/)
     evals: [<eval>, ...]
     analyses: [<analysis>, ...]
+    compare:                           # optional, for the stage compare; every key optional
+      reference: <run>[/<variant>]     # default: the plain forecast of the first run
+      metrics: [rmse, bias, skill, acc, r2]
+      windows: [all, day, night, kg_arid, kg_tropical, kg_temperate]
+      days: [1, 3, 6]                  # forecast days of the table
+      group_by: [init_hour, init_month, solar_hour]
+
+An arm of a campaign is the plain forecast of a run, <run>, or a variant, <run>/<variant>.
 
     python -m deep_lst.launch <name> --dry-run
 
@@ -82,19 +96,24 @@ from omegaconf import OmegaConf
 
 from deep_lst.evaluation.masks import MASKS, WINDOW_SETS
 from deep_lst.utils.config import RUN_NAME_GROUPS, experiment_name, migrate_config, validate_config
-from deep_lst.utils.io import CONF_DIR, ExperimentPaths
+from deep_lst.utils.io import CONF_DIR, ExperimentPaths, arm_name, split_arm
 
 REPO_ROOT = CONF_DIR.parent
 JOB_SCRIPT = "scripts/job.sh"
 LOG_DIR = "scripts/out"
 VERSION = "version_0"  # a launched run is the first version of its folder
-STAGES = ("train", "infer", "evaluate", "analyse")
-CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "evaluate", "analyses", "variants")
+STAGES = ("train", "infer", "evaluate", "analyse", "compare")
+CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "evaluate", "analyses", "variants", "compare")
+COMPARE_KEYS = ("reference", "metrics", "windows", "days", "group_by")  # the compare block of a campaign
 VARIANT_KEYS = ("overrides", "init_fill")  # what a variant may change in the inference
 INIT_FILLS = ("none", "gated", "always")
 INFER_PROFILE = "gpu_infer"
 # job name prefix -> module of the climpred verify passes, which share windows and memory
 VERIFY_PASSES = {"vinit": "verif_init", "vpix": "verif_pixel", "vanom": "verif_anom"}
+# job name prefix -> verify pass of an arm on the samples of the reference (stage compare)
+MASKED_PASSES = {"cinit": "verif_init", "canom": "verif_anom", "cdiur": "verif_diurnal"}
+COMPARED_FILES = ("by_init.nc", "anom.nc", "diurnal.nc")  # what compare reads of every arm
+COMPARE_PROFILE = "evaluate"
 
 
 @dataclass
@@ -161,9 +180,9 @@ def check_campaign(campaign, source="the campaign"):
         raise ValueError(f"{source}: stages must be taken from {list(STAGES)}")
     if not campaign.get("runs"):
         raise ValueError(f"{source}: no runs")
-    needs_evals = "infer" in stages or "evaluate" in stages
+    needs_evals = "infer" in stages or "evaluate" in stages or "compare" in stages
     if needs_evals and not campaign.get("evals"):
-        raise ValueError(f"{source}: infer and evaluate need evals")
+        raise ValueError(f"{source}: infer, evaluate and compare need evals")
     for eval_name in campaign.get("evals", []):
         if not (CONF_DIR / "eval" / f"{eval_name}.yaml").exists():
             raise ValueError(f"{source}: no eval set conf/eval/{eval_name}.yaml")
@@ -173,6 +192,7 @@ def check_campaign(campaign, source="the campaign"):
         if not (CONF_DIR / "analyses" / f"{analysis}.yaml").exists():
             raise ValueError(f"{source}: no analysis conf/analyses/{analysis}.yaml")
     check_variants(campaign.get("variants") or {}, source)
+    check_compare(campaign.get("compare") or {}, source)
 
 
 def check_variants(variants, source="the campaign"):
@@ -193,6 +213,22 @@ def check_variants(variants, source="the campaign"):
         overrides = settings.get("overrides", [])
         if not isinstance(overrides, list) or [entry for entry in overrides if not isinstance(entry, dict)]:
             raise ValueError(f"{where}: overrides is a list of mappings (deep_lst/dataset/overrides.py)")
+
+
+def check_compare(block, source="the campaign"):
+    """The form of the compare block; its arms are checked against the runs when it is planned."""
+    if not block:
+        return
+    from deep_lst.evaluation.compare import GROUPINGS, METRICS  # matplotlib: only for a compare block
+
+    unknown = [key for key in block if key not in COMPARE_KEYS]
+    if unknown:
+        raise ValueError(f"{source}: unknown keys {unknown} of compare; known are {list(COMPARE_KEYS)}")
+    choices = {"metrics": METRICS, "group_by": GROUPINGS, "windows": list(MASKS)}
+    for key, known in choices.items():
+        wrong = [value for value in block.get(key, []) if value not in known]
+        if wrong:
+            raise ValueError(f"{source}: compare.{key} {wrong} unknown; known are {list(known)}")
 
 
 def experiment_path(name):
@@ -513,12 +549,125 @@ def plan_analysis(run, name, overwrite, paths, planned):
     return jobs, skipped
 
 
-def plan_campaign(campaign, stages, overwrite, paths):
-    """All jobs of a campaign, in the order of their submission, and what is skipped."""
-    check_campaign(campaign)
+def forecast_label(run_name, eval_name, variant=None):
+    """The part of a job name that names one forecast: <run>_<eval>[_<variant>]."""
+    label = f"{run_name}_{eval_name}"
+    if variant is not None:
+        label = f"{label}_{variant}"
+    return label
+
+
+def campaign_arms(campaign, runs, paths, planned):
+    """The arms of a campaign, arm_name: the plain forecast of every run that exists or is trained
+    in this launch, and each variant of it that changes the forecast."""
+    arms = []
+    for run in runs:
+        if f"train_{run.name}" not in planned and not paths.experiment_dir(run.name).exists():
+            continue
+        arms.append(arm_name(run.name))
+        for variant, settings in (campaign.get("variants") or {}).items():
+            config = run_config(run, paths)
+            check_variant(variant, settings, config)
+            if changes_the_forecast(settings, config):
+                arms.append(arm_name(run.name, variant))
+    return arms
+
+
+def plan_compare(name, campaign, eval_name, runs, planned, overwrite, paths):
+    """The jobs of the stage compare on one eval set, and what is skipped.
+
+    Every arm but the reference is verified once more, on the samples where the reference has a
+    forecast (MASKED_PASSES with --campaign and --mask), into the campaign's folder; each of
+    these passes waits for the inference of its arm and for that of the reference when this
+    launch submits them. The compare job waits for those passes and for the reference's own
+    verify passes (stage evaluate) when this launch submits them; otherwise the reference's
+    verification has to exist.
+    """
+    block = campaign.get("compare") or {}
+    what = f"compare {name} on {eval_name}"
+    planned_names = [job.name for job in planned]
+    arms = campaign_arms(campaign, runs, paths, planned_names)
+    reference = block.get("reference", arms[0] if arms else None)
+    if reference is not None and reference not in arms:
+        raise ValueError(f"{what}: the reference {reference} is no arm of the campaign; the arms are {arms}")
+    if len(arms) < 2:
+        return [], [f"{what}: fewer than two arms ({arms})"]
+
+    reference_run, reference_variant = split_arm(reference)
+    reference_label = forecast_label(reference_run, eval_name, reference_variant)
+    reference_infer = f"infer_{reference_label}"
+    reference_verify = []
+    for prefix in ("vinit", "vanom", "vdiur"):
+        if f"{prefix}_{reference_label}" in planned_names:
+            reference_verify.append(f"{prefix}_{reference_label}")
+    reference_verif = paths.results_dir(reference_run, VERSION, eval_name, reference_variant) / "verif"
+    reference_verified = all((reference_verif / file).exists() for file in COMPARED_FILES)
+    if not reference_verify and not reference_verified:
+        return [], [f"{what}: the reference {reference} has no {list(COMPARED_FILES)} (stage evaluate)"]
+
+    verification = read_verification(eval_name)
+    month_args = []
+    months = campaign.get("evaluate", {}).get("months")
+    if months:
+        month_args = ["--months", *[str(month) for month in months]]
     jobs = []
     skipped = []
-    for run in campaign_runs(campaign):
+    compared = [reference]
+    for arm in arms:
+        if arm == reference:
+            continue
+        run_name, variant = split_arm(arm)
+        label = forecast_label(run_name, eval_name, variant)
+        arm_infer = f"infer_{label}"
+        store = paths.results_dir(run_name, VERSION, eval_name, variant) / "forecast.zarr"
+        if arm_infer not in planned_names and not store.exists():
+            skipped.append(f"{what}: {arm} has no forecast.zarr, left out")
+            continue
+        compared.append(arm)
+        verif_dir = paths.arm_dir(name, eval_name, arm) / "verif"
+        if all((verif_dir / file).exists() for file in COMPARED_FILES) and not overwrite:
+            skipped.append(f"{what}: {arm} is verified on the reference's samples")
+            continue
+        after = []
+        for inference in (arm_infer, reference_infer):  # both forecasts must exist: the arm and its mask
+            if inference in planned_names:
+                after.append(inference)
+        target = ["--experiment", run_name, "--eval_name", eval_name]
+        if variant is not None:
+            target += ["--variant", variant]
+        target += ["--campaign", name, "--mask", reference]
+        for prefix, module in MASKED_PASSES.items():
+            command = ["python3", "-m", f"deep_lst.evaluation.{module}", *target]
+            if module == "verif_diurnal":
+                jobs.append(Job(f"{prefix}_{name}_{label}", "compare", "verif_diurnal", command, after))
+                continue
+            command += ["--windows", *verification["windows"], *month_args]
+            jobs.append(Job(f"{prefix}_{name}_{label}", "compare", "verif", command, after, verification["memory"]))
+
+    done_marker = paths.campaign_dir(name, eval_name) / "compare.csv"
+    if done_marker.exists() and not overwrite and not jobs and not reference_verify:
+        skipped.append(f"{what}: {done_marker.name} exists")
+        return jobs, skipped
+    command = ["python3", "-m", "deep_lst.evaluation.compare", "--campaign", name, "--eval_name", eval_name]
+    command += ["--arms", *compared]
+    for key in ("metrics", "windows", "group_by", "days"):
+        if key in block:
+            command += [f"--{key}", *[str(value) for value in block[key]]]
+    after = reference_verify + [job.name for job in jobs]
+    jobs.append(Job(f"compare_{name}_{eval_name}", "compare", COMPARE_PROFILE, command, after))
+    return jobs, skipped
+
+
+def plan_campaign(campaign, stages, overwrite, paths, name=None):
+    """All jobs of a campaign, in the order of their submission, and what is skipped. `name`
+    names the campaign's folder of the stage compare."""
+    check_campaign(campaign)
+    if "compare" in stages and name is None:
+        raise ValueError("the stage compare needs the name of the campaign")
+    jobs = []
+    skipped = []
+    runs = campaign_runs(campaign)
+    for run in runs:
         train_job = None
         if "train" in stages:
             if run.experiment is None:
@@ -544,6 +693,12 @@ def plan_campaign(campaign, stages, overwrite, paths):
                 analysis_jobs, analysis_skipped = plan_analysis(run, analysis, overwrite, paths, planned)
                 jobs.extend(analysis_jobs)
                 skipped.extend(analysis_skipped)
+
+    if "compare" in stages:
+        for eval_name in campaign["evals"]:
+            compare_jobs, compare_skipped = plan_compare(name, campaign, eval_name, runs, jobs, overwrite, paths)
+            jobs.extend(compare_jobs)
+            skipped.extend(compare_skipped)
     return jobs, skipped
 
 
@@ -613,7 +768,7 @@ def main():
             parser.error(f"{args.name} has no stages {outside}")
         stages = args.stages
 
-    jobs, skipped = plan_campaign(campaign, stages, args.overwrite, ExperimentPaths())
+    jobs, skipped = plan_campaign(campaign, stages, args.overwrite, ExperimentPaths(), args.name)
     for line in skipped:
         print(f"skip {line}")
     submit(jobs, args.dry_run)
