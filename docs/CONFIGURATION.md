@@ -309,11 +309,12 @@ Keys of `transformer`:
 | `model.encoder_weights` | `None` | not read by any code |
 
 Keys of `patchtst`, the transformer with a patched lookback: every key of `transformer` with
-the same default, and
+the same default except `norm_first`, and
 
 | Key | Default | Meaning |
 |---|---|---|
 | `model.patch_size` | `6` | hours of the lookback that form one history token. `1` is one token per hour, as in `transformer`. |
+| `model.norm_first` | `true` | pre-norm layers, followed by one LayerNorm before the head. With `false` (post-norm, as in `transformer`) the run with a lookback of 24 h diverged at epoch 33 (2026-12-01). |
 
 `window.lookback` has to be a multiple of `model.patch_size`; training refuses any other
 combination before it reads data. A lookback of 168 hours gives 28 history tokens instead of

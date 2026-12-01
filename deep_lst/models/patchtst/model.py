@@ -59,16 +59,20 @@ class PatchTST(nn.Module):
 
         # local template only: nn.TransformerEncoder deep-copies it n_layers times,
         # registering it as an attribute would add a third, unused parameter set (breaks DDP)
+        norm_first = config.get("norm_first", False)
         encoder_layer = nn.TransformerEncoderLayer(
             d_model=self.d_model,
             nhead=self.n_heads,
             dim_feedforward=self.dim_feedforward,
             dropout=self.dropout_p,
             activation=config.get("activation", "relu"),
-            norm_first=config.get("norm_first", False),
+            norm_first=norm_first,
             batch_first=True,
         )
-        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=self.n_layers)
+        # Pre-norm layers leave the residual stream unnormalised, so it gets one final
+        # LayerNorm before the head. Post-norm layers already end in one.
+        final_norm = nn.LayerNorm(self.d_model) if norm_first else None
+        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers=self.n_layers, norm=final_norm)
         self.head = nn.Linear(self.d_model, n_prognostic + n_diagnostic)
 
         # causal: token k attends to tokens <= k. The query token is last and sees the whole
