@@ -42,6 +42,14 @@ SPATIAL_BASELINE = "clim_smooth"
 
 BASELINE_LABELS = {"clim_smooth": "Climatology", "persistence": "Persistence", "era5land": "Era5Land"}
 
+
+def baseline_kinds(field):
+    """The baselines of a field's `baseline` coordinate, in the order of BASELINE_LABELS: an
+    eval set verifies only those its verification.baselines names."""
+    present = {str(kind) for kind in field["baseline"].values}
+    return [kind for kind in BASELINE_LABELS if kind in present]
+
+
 # Region hues (label, colour, darker shade for the ACC lines). Deliberately far from the
 # baseline hues above -- regions and baselines show different things and must not be
 # confused across figures. Validated 2026-09-08: within the triple normal-vision dE 21.6,
@@ -380,7 +388,8 @@ def _draw_error(ax, x, rmse_model, rmse_baseline, xlabel, rmse_dispersion_model=
         high_px = rmse_dispersion_model.sel(quantile=0.975)
         ax.fill_between(x, low_px, high_px, color=MODEL_LINE, alpha=0.08, lw=0, label="95 % Pixel spread")
         top = max(top, float(high_px.max()))
-    for kind, color in COLORS.items():
+    for kind in baseline_kinds(rmse_baseline):
+        color = COLORS[kind]
         ax.plot(x, rmse_baseline.sel(baseline=kind), color=color, lw=1.8, label=BASELINE_LABELS[kind])
         if rmse_dispersion_baseline is not None:
             low_px = rmse_dispersion_baseline.sel(baseline=kind, quantile=0.025)
@@ -397,7 +406,8 @@ def _draw_error(ax, x, rmse_model, rmse_baseline, xlabel, rmse_dispersion_model=
 def _draw_skill(ax, x, skill, xlabel, dispersion=None):
     """Pooled skill per baseline with the 95 % spread across pixels."""
     spread = []
-    for kind, color in COLORS.items():
+    for kind in baseline_kinds(skill):
+        color = COLORS[kind]
         ax.plot(x, skill.sel(baseline=kind), color=color, lw=1.8, label=BASELINE_LABELS[kind])
         if dispersion is not None:
             low_px = dispersion.sel(baseline=kind, quantile=0.025)
@@ -505,13 +515,17 @@ def plot_error_skill_by_solar_hour(scores, out_dir):
     axes[0].set_ylim(bottom=0.0)
     axes[0].set_ylabel("RMSE [K]")
     axes[0].set_title("Error growth")
-    for ax, (kind, label) in zip(axes[1:], BASELINE_LABELS.items()):
+    kinds = baseline_kinds(scores["rmse_ss"])
+    skill_axes = axes[1 : 1 + len(kinds)]
+    for ax, kind in zip(skill_axes, kinds):
         hourly = scores["rmse_ss"].sel(baseline=kind)
         pooled = scores["rmse_ss_pooled"].sel(baseline=kind)
         _draw_solar_hour_lines(ax, hourly, pooled)
-        ax.set_title(f"Skill against {label}")
-    _share_limits(axes[1:])
-    for ax in axes[1:]:
+        ax.set_title(f"Skill against {BASELINE_LABELS[kind]}")
+    for ax in axes[1 + len(kinds) :]:  # a baseline the eval set does not verify
+        ax.axis("off")
+    _share_limits(skill_axes)
+    for ax in skill_axes:
         ax.set_ylim(top=1.0)
     axes[1].set_ylabel("Skill improvement")
     axes[1].legend(frameon=False, loc="upper right")
@@ -534,13 +548,13 @@ def plot_solar_hour_months(scores, out_dir):
         "Error growth",
         out_dir / "rmse_by_solar_hour.pdf",
     )
-    for kind, label in BASELINE_LABELS.items():
+    for kind in baseline_kinds(scores["rmse_ss"]):
         _plot_solar_hour_month_grid(
             scores["rmse_ss"].sel(baseline=kind),
             scores["rmse_ss_pooled"].sel(baseline=kind),
             "Skill improvement",
             (None, 1.0),
-            f"Skill against {label}",
+            f"Skill against {BASELINE_LABELS[kind]}",
             out_dir / f"skill_by_solar_hour_{kind}.pdf",
         )
 
@@ -1260,8 +1274,8 @@ def plot_score_bars(pooled, days, groups, out_dir, group_order=("Arid", "Tempera
 def plot_skill_bars(pooled, days, groups, out_dir, group_order=("Arid", "Temperate", "Tropical")):
     """The skill table as bars: one row per baseline (RMSE-SS against it)."""
     rows = []
-    for kind, label in BASELINE_LABELS.items():
-        rows.append((label, pooled["rmse_ss"].sel(baseline=kind), "", "%.2f"))
+    for kind in baseline_kinds(pooled["rmse_ss"]):
+        rows.append((BASELINE_LABELS[kind], pooled["rmse_ss"].sel(baseline=kind), "", "%.2f"))
     _plot_region_bars(
         rows, days, groups, out_dir / "skillscore_bars.pdf", group_order, shared_ylabel="Skill improvement"
     )
@@ -1588,13 +1602,16 @@ def plot_skill_summary(
             ax.set_title(title)
         ax_night.get_legend().remove()  # the spread legend once is enough
 
+        # The grid keeps a column for every baseline; one the eval set does not verify
+        # leaves its cell empty.
+        kinds = baseline_kinds(pooled["rmse_ss"])
         bar_axes, bar_labels = [], []
-        for column, (kind, label) in enumerate(BASELINE_LABELS.items()):
+        for column, kind in enumerate(kinds):
             ax = fig.add_subplot(grid[1, column])
             ylabel = "ΔSkill\nimprovement" if column == 0 else ""
             skill_change = pooled["rmse_ss"].sel(baseline=kind)
             labels = _draw_difference_bars(ax, skill_change, groups, regions, days, ylabel, value_label_size)
-            ax.set_title(label)
+            ax.set_title(BASELINE_LABELS[kind])
             bar_axes.append(ax)
             bar_labels.append(labels)
         _share_ylim(bar_axes)
@@ -1607,8 +1624,8 @@ def plot_skill_summary(
 
         # Thick, long swatches: the muted hues need more colour to be recognised.
         baseline_handles = [
-            Line2D([], [], color=color, lw=SUMMARY_LEGEND_LINE_WIDTH, label=BASELINE_LABELS[kind])
-            for kind, color in COLORS.items()
+            Line2D([], [], color=COLORS[kind], lw=SUMMARY_LEGEND_LINE_WIDTH, label=BASELINE_LABELS[kind])
+            for kind in kinds
         ]
         fig.legend(
             handles=baseline_handles,

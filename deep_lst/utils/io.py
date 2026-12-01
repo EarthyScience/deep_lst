@@ -15,6 +15,14 @@ def _default_paths() -> dict:
     return OmegaConf.to_container(OmegaConf.load(CONF_DIR / "paths.yaml"), resolve=True)
 
 
+def eval_set_config(eval_name: str) -> dict | None:
+    """The eval set conf/eval/<eval_name>.yaml as a dict; None when there is no such file."""
+    path = CONF_DIR / "eval" / f"{eval_name}.yaml"
+    if not path.exists():
+        return None
+    return OmegaConf.to_container(OmegaConf.load(path), resolve=True)
+
+
 @cache
 def default_sources() -> dict:
     """The sources config of the product stores (conf/sources/product.yaml), {modality: block}."""
@@ -109,11 +117,16 @@ class ExperimentPaths:
 
     @staticmethod
     def baseline_spatial(eval_name: str) -> str:
-        """Spatial-selection name (indices_<name>.npz) whose baselines an eval name refers to:
-        train_<sel> -> <sel>; bare region labels -> eval_<region>; eval_* passes through.
-        A trailing init-stride token (_s3, _s7) names a thinned rerun of the same region
-        and shares its baselines."""
+        """Spatial-selection name (indices_<name>.npz) whose baselines, classes and init states
+        an eval name refers to: the selection of the eval set (splits.test.spatial of
+        conf/eval/<eval_name>.yaml), so that eval sets on one selection share its baselines.
+        A trailing init-stride token (_s3, _s7) names a thinned rerun of the same set.
+        An eval name without an eval file (results of other branches) keeps the rule by name:
+        train_<sel> -> <sel>; bare region labels -> eval_<region>; eval_* passes through."""
         eval_name = re.sub(r"_s\d+$", "", eval_name)
+        eval_set = eval_set_config(eval_name)
+        if eval_set is not None:
+            return eval_set["splits"]["test"]["spatial"]
         if eval_name.startswith("train_"):
             return eval_name.removeprefix("train_")
         return eval_name if eval_name.startswith("eval_") else f"eval_{eval_name}"

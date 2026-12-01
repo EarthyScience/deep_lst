@@ -225,10 +225,11 @@ def forecast_limit_map(rmse_ss_px_daily):
     return limit_days.where(has_skill).rename("forecast_limit_days")
 
 
-# Sums of the diurnal verification per (solar hour, forecast day, pixel) over the samples
-# where model, obs and climatology are all valid: the count, the model's squared and
-# signed errors, the obs sums (NSE denominator) and the anomaly sums (ACC, named as in
-# by_pixel.nc).
+# Sums of the diurnal verification per (month of the init, solar hour, forecast day, pixel)
+# over the samples where model, obs and climatology are all valid: the count, the model's
+# squared and signed errors, the obs sums (NSE denominator) and the anomaly sums (ACC, named
+# as in by_pixel.nc). The month only postpones a sum: summed over it, the sums are those of
+# the whole period (derive.diurnal_scores does that first).
 MODEL_SUMS = [
     "n",
     "se_model",
@@ -244,8 +245,9 @@ MODEL_SUMS = [
 # The same for every reference forecast on the model's samples where the reference is
 # itself valid (persistence has gaps), stored as <stat>_<reference>.
 REFERENCE_SUMS = ["n", "se", "e", "sum_o", "sum_oo"]
-# Sums of the diurnal amplitude errors per (forecast day, pixel): the model's, and per
-# reference (<stat>_<reference>) on the (init, day) pairs with enough hours for it.
+# Sums of the diurnal amplitude errors per (month of the init, forecast day, pixel): the
+# model's, and per reference (<stat>_<reference>) on the (init, day) pairs with enough hours
+# for it.
 AMPLITUDE_MODEL_SUMS = ["n", "e_model", "se_model", "sum_obs"]
 AMPLITUDE_REFERENCE_SUMS = ["n", "e", "se"]
 
@@ -258,36 +260,47 @@ def local_solar_hour(init_hour, lead, lon):
     return np.floor(solar).astype(int)
 
 
-def _bin_hourly(sums, weights, bins, day, n_px):
-    """Add the per-sample `weights` (None = count) binned by `bins` = hour * n_px + pixel
-    into sums[name][:, day]."""
+def init_months(initilised):
+    """The months (1-12) the inits fall in, and the position of every init among them."""
+    months, position = np.unique(initilised["init"].dt.month.values, return_inverse=True)
+    return months, position
+
+
+def _bin_hourly(sums, weights, bins, day, n_months, n_px):
+    """Add the per-sample `weights` (None = count) binned by
+    `bins` = (month position * 24 + hour) * n_px + pixel into sums[name][:, :, day]."""
     for name, values in weights.items():
-        binned = np.bincount(bins, weights=values, minlength=24 * n_px)
-        sums[name][:, day] += binned.reshape(24, n_px)
+        binned = np.bincount(bins, weights=values, minlength=n_months * 24 * n_px)
+        sums[name][:, :, day] += binned.reshape(n_months, 24, n_px)
 
 
 def diurnal_sums(initilised, observed, references):
-    """MODEL_SUMS per (local solar hour, forecast day, pixel) over the samples where model,
-    obs and the climatology are all valid, and REFERENCE_SUMS of every reference in
-    `references` (name -> (init, lead, pixel) cube; 'clim' is required, it defines the
-    anomalies) on those samples where the reference is itself valid. Lead by lead, so
-    nothing larger than one (init, pixel) slab is allocated besides the cubes."""
+    """MODEL_SUMS per (month of the init, local solar hour, forecast day, pixel) over the
+    samples where model, obs and the climatology are all valid, and REFERENCE_SUMS of every
+    reference in `references` (name -> (init, lead, pixel) cube; 'clim' is required, it
+    defines the anomalies) on those samples where the reference is itself valid. The month
+    is that of the init, so every month holds whole forecasts along the lead. Lead by lead,
+    so nothing larger than one (init, pixel) slab is allocated besides the cubes and the sums."""
     forecast = initilised["LST"].values
     n_init, n_lead, n_px = forecast.shape
     leads = initilised["lead"].values
     n_days = int((leads[-1] - 1) // 24 + 1)
     init_hour = initilised["init"].dt.hour.values
+    months, month_position = init_months(initilised)
+    n_months = len(months)
     lon = initilised["lon"].values
     pixel = np.broadcast_to(np.arange(n_px)[None, :], (n_init, n_px))
     sums = {}
     for name in MODEL_SUMS:
-        sums[name] = np.zeros((24, n_days, n_px))
+        sums[name] = np.zeros((n_months, 24, n_days, n_px))
     for reference in references:
         for stat in REFERENCE_SUMS:
-            sums[f"{stat}_{reference}"] = np.zeros((24, n_days, n_px))
+            sums[f"{stat}_{reference}"] = np.zeros((n_months, 24, n_days, n_px))
+    month_offset = month_position[:, None] * 24
     for position, lead in enumerate(leads):
         day = int((lead - 1) // 24)
-        bins = local_solar_hour(init_hour, int(lead), lon) * n_px + pixel
+        hour = local_solar_hour(init_hour, int(lead), lon)
+        bins = (month_offset + hour) * n_px + pixel
         f = forecast[:, position].astype(np.float64)
         o = observed[:, position].astype(np.float64)
         c = references["clim"][:, position].astype(np.float64)
@@ -307,7 +320,7 @@ def diurnal_sums(initilised, observed, references):
             "anom_sum_oo": anomaly_o * anomaly_o,
             "anom_sum_fo": anomaly_f * anomaly_o,
         }
-        _bin_hourly(sums, weights, bins[valid], day, n_px)
+        _bin_hourly(sums, weights, bins[valid], day, n_months, n_px)
         for reference, cube in references.items():
             r = cube[:, position].astype(np.float64)
             valid_r = valid & np.isfinite(r)
@@ -319,11 +332,16 @@ def diurnal_sums(initilised, observed, references):
                 f"sum_o_{reference}": o[valid_r],
                 f"sum_oo_{reference}": (o * o)[valid_r],
             }
-            _bin_hourly(sums, weights_r, bins[valid_r], day, n_px)
-    coords = {"hour": np.arange(24), "day": np.arange(1, n_days + 1), "pixel": initilised["pixel"].values}
+            _bin_hourly(sums, weights_r, bins[valid_r], day, n_months, n_px)
+    coords = {
+        "month": months,
+        "hour": np.arange(24),
+        "day": np.arange(1, n_days + 1),
+        "pixel": initilised["pixel"].values,
+    }
     data = {}
     for name, values in sums.items():
-        data[name] = (("hour", "day", "pixel"), values)
+        data[name] = (("month", "hour", "day", "pixel"), values)
     return xr.Dataset(data, coords=coords)
 
 
@@ -337,23 +355,27 @@ def _amplitude(values, valid):
 
 
 def amplitude_sums(initilised, observed, references, min_hours=MIN_OBSERVED_HOURS):
-    """AMPLITUDE_MODEL_SUMS per (forecast day, pixel): for every (init, pixel, day) with at
-    least min_hours hours valid for model, obs and climatology, the diurnal amplitude
-    (max - min over those hours) of the model and of the obs; summed over init the count,
-    the signed and squared amplitude errors and the obs amplitude. AMPLITUDE_REFERENCE_SUMS
-    likewise for every reference in `references`, over the hours where the reference is
-    valid as well (the obs amplitude taken over the same hours). Days with fewer hours
-    are skipped, their amplitude being truncated."""
+    """AMPLITUDE_MODEL_SUMS per (month of the init, forecast day, pixel): for every
+    (init, pixel, day) with at least min_hours hours valid for model, obs and climatology,
+    the diurnal amplitude (max - min over those hours) of the model and of the obs; summed
+    over the inits of a month the count, the signed and squared amplitude errors and the obs
+    amplitude. AMPLITUDE_REFERENCE_SUMS likewise for every reference in `references`, over
+    the hours where the reference is valid as well (the obs amplitude taken over the same
+    hours). Days with fewer hours are skipped, their amplitude being truncated."""
     forecast = initilised["LST"].values
     n_init, n_lead, n_px = forecast.shape
     n_days = n_lead // 24
-    pixel = np.broadcast_to(np.arange(n_px)[None, :], (n_init, n_px))
+    months, month_position = init_months(initilised)
+    n_months = len(months)
+    # bin of every (init, pixel): month position * n_px + pixel
+    cell = month_position[:, None] * n_px + np.arange(n_px)[None, :]
     sums = {}
     for name in AMPLITUDE_MODEL_SUMS:
-        sums[name] = np.zeros((n_days, n_px))
+        sums[name] = np.zeros((n_months, n_days, n_px))
     for reference in references:
         for stat in AMPLITUDE_REFERENCE_SUMS:
-            sums[f"{stat}_{reference}"] = np.zeros((n_days, n_px))
+            sums[f"{stat}_{reference}"] = np.zeros((n_months, n_days, n_px))
+    n_cells = n_months * n_px
     for day in range(n_days):
         hours = slice(24 * day, 24 * day + 24)
         f = forecast[:, hours]
@@ -364,18 +386,20 @@ def amplitude_sums(initilised, observed, references, min_hours=MIN_OBSERVED_HOUR
         error = (_amplitude(f, valid) - amplitude_o)[enough]
         weights = {"n": None, "e_model": error, "se_model": error**2, "sum_obs": amplitude_o[enough]}
         for name, values in weights.items():
-            sums[name][day] += np.bincount(pixel[enough], weights=values, minlength=n_px)
+            binned = np.bincount(cell[enough], weights=values, minlength=n_cells)
+            sums[name][:, day] += binned.reshape(n_months, n_px)
         for reference, cube in references.items():
             valid_r = valid & np.isfinite(cube[:, hours])
             enough_r = valid_r.sum(axis=1) >= min_hours
             error_r = (_amplitude(cube[:, hours], valid_r) - _amplitude(o, valid_r))[enough_r]
             weights_r = {f"n_{reference}": None, f"e_{reference}": error_r, f"se_{reference}": error_r**2}
             for name, values in weights_r.items():
-                sums[name][day] += np.bincount(pixel[enough_r], weights=values, minlength=n_px)
-    coords = {"day": np.arange(1, n_days + 1), "pixel": initilised["pixel"].values}
+                binned = np.bincount(cell[enough_r], weights=values, minlength=n_cells)
+                sums[name][:, day] += binned.reshape(n_months, n_px)
+    coords = {"month": months, "day": np.arange(1, n_days + 1), "pixel": initilised["pixel"].values}
     data = {}
     for name, values in sums.items():
-        data[name] = (("day", "pixel"), values)
+        data[name] = (("month", "day", "pixel"), values)
     return xr.Dataset(data, coords=coords)
 
 

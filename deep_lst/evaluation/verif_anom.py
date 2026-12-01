@@ -1,6 +1,8 @@
 """Anomaly verification: centered ACC (pearson_r), the obs-anomaly variance for the
-hourly anomaly R2, and the anomaly moment sums from which any correlation, variance
-or mse pooled over leads (the day-level table cells) follows exactly.
+hourly anomaly R2, and the anomaly moment sums per (window, init, lead), from which any
+correlation, variance or mse pooled over leads and inits (the day-level table cells, a
+grouping by the month or the hour of the init) follows exactly: pool the sums, then form
+the score (derive.anomaly_scores), never average a score.
 Run: python -m deep_lst.evaluation.verif_anom
 """
 
@@ -22,7 +24,8 @@ def main():
     # moment sums need it unstacked with the init/lead/pixel coords the masks read.
     clim_path = baseline_files(args.paths, args.spatial)["clim_smooth"]
     anomaly_forecast = initilised["LST"] - baseline_cube(clim_path, initilised)
-    moments = anomaly_moments(initilised, anomaly_forecast, anomaly_obs, args.windows)
+    # Per (window, init, lead), like by_init.nc of verif_init: summed over pixels only.
+    moments = anomaly_moments(initilised, anomaly_forecast, anomaly_obs, args.windows, dims=["pixel"])
 
     out = xr.Dataset(
         {

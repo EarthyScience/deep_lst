@@ -479,11 +479,14 @@ the start and, per start and pixel, whether the start state was filled.
 ### 5.1 `eval`
 
 An option names the evaluation set and overrides `splits.test`. The `spatial` name needs its
-index file under `assets/spatial/`, the `temporal` name its file under `assets/temporal/`.
+index file under `assets/spatial/`, the `temporal` name its file under `assets/temporal/`. An
+option may also set the inits (`splits.test.init_hours`) and the length of the rollout
+(`inference_horizon`) of its set; the keys of section 5 then hold for every run inferred on it.
 
 | Option | `spatial` | `anchor` | `temporal` |
 |---|---|---|---|
 | `eval_mtg_new_val` | `eval_mtg_new_val` | `mtg` | `test` |
+| `eval_mtg_new_val_jul_aug` | `eval_mtg_new_val` | `mtg` | `test_jul_aug`, inits at 00 and 12 UTC, `inference_horizon: 144` |
 | `eval_mtg` | `eval_mtg` | `mtg` | `test` |
 | `eval_mtg_val` | `eval_mtg` | `mtg` | `val_2023b10` |
 | `eval_mtg_new` | `mtg_new` | `mtg` | `val_2023b10` |
@@ -492,8 +495,15 @@ index file under `assets/spatial/`, the `temporal` name its file under `assets/t
 | `antananarivo`, `bouamir`, `dahra`, `gobabeb`, `johannesburg`, `passage`, `sahel_niger`, `west_africa`, `yangambi` | `eval_<option>` | `seviri` | `test` |
 | `zambia` | `eval_zambia_drought` | `seviri` | `test` |
 
-`test` is the test year 2024 (8760 hours from 1 January). The options with `anchor: mtg` are site selections (holdouts, or
-the training sites over the test year); those with `anchor: seviri` are dense regions.
+`test` is the test year 2024 (8760 hours from 1 January), `test_jul_aug` its hours of July
+and August (1488 hours). `eval_mtg_new_val_jul_aug` is the sample set of the forecast-forcing
+arms: the IFS forecast reaches 144 h. The options with `anchor: mtg` are site selections
+(holdouts, or the training sites over the test year); those with `anchor: seviri` are dense
+regions.
+
+The verification finds the baselines, the classes and the init states of an evaluation set
+through its `spatial` selection, so sets on one selection share them (`docs/RUNBOOK.md`,
+section 4.7).
 
 An option can carry a `verification` block. `deep_lst/launch.py` reads it when it
 evaluates a run on the set; an option without the block cannot be evaluated through it.
@@ -503,6 +513,7 @@ evaluates a run on the set; an option without the block cannot be evaluated thro
 | `verification.windows` | what the verify passes get as `--windows`: window sets (`plain`, `kg`, `fvc`, `green`; `WINDOW_SETS` in `deep_lst/evaluation/masks.py`) or single windows |
 | `verification.memory` | memory request of one verify pass, e.g. `500G` |
 | `verification.monthly_maps` | `true` adds a `verif_pixel` pass with the twelve month windows, for the month gifs. Default `false`. |
+| `verification.baselines` | the reference forecasts the verify passes score and the tables and figures show: any of `clim_smooth`, `persistence`, `era5land` (ERA5-Land skin temperature), always with the first two, which the anomalies, the maps and the site figures need. Default: all three. Read by the verify passes themselves (`deep_lst.evaluation.common.reference_baselines`), so a pass run by hand scores the same. `eval_mtg_new_val_jul_aug` leaves out `era5land` (reviewer item A4). |
 
 ---
 

@@ -157,6 +157,25 @@ spatial selection instead of the eval name, so the new set shares those of
 `eval_mtg_new_val`. The list of reference baselines becomes a setting of the eval set (reviewer
 item A4 drops the ERA5-Land skin temperature). Block 4.
 Gate: the reference on the new eval set equals the same inits and leads of its full-year store.
+Two additions, so that scores can be grouped by the month and the hour of the init: the diurnal
+pass (`deep_lst/evaluation/verif_diurnal.py`) keeps the month of the init, its sums are per
+(month, solar hour, forecast day, pixel); the anomaly pass (`deep_lst/evaluation/verif_anom.py`)
+keeps the init in its moment sums, as `verif_init.py` does. The new dimensions only postpone a
+sum: every reader pools them first, and an ACC is formed from summed moments, never averaged
+over months. Gate: summed over the new dimension, the files reproduce those of the code before.
+The stage *compare* reads these files; a campaign names, for its arms, the metrics (RMSE,
+bias, skill against a baseline, ACC), the windows, the lead days and a grouping by init month,
+init hour or solar hour.
+State 2026-12-01: everything but Block 4 built on `mw/ifs-eval-compare`, not merged. Eval set
+`eval_mtg_new_val_jul_aug` (temporal index `test_jul_aug`, written by
+`scripts/assets/temporal_period.py`, 124 inits x 500 sites), the lookup by selection
+(`ExperimentPaths.baseline_spatial`, by name for eval names without an eval file), a stop for a
+baseline of another year, `verification.baselines`. Gate passed for the v18 MLP
+`v18_mlp_smoothl1_h24_full`: against its store of 2026-10-23 (old readers) same inits, leads,
+pixels and missing values, LST_pred within 6.1e-5 K, LST_obs within 3.1e-5 K (tolerance
+1e-4 K; bitwise is not possible against that store). Gate of the additions passed on the same
+run's full year: all anomaly sums and 34 of 38 diurnal sums bitwise, the four obs-square sums
+within 4.4e-15, derived scores within 5.7e-9 (an NSE). Block 4 waits for section 7, item 3.
 
 **S5. Climatology variants.** For the state: modes *climatology* and *mask*, from the smoothed
 climatology of `deep_lst/baselines/climatology.py`, normalised with the statistics of the run.
@@ -209,9 +228,11 @@ stop of S6. S2 fits wherever a session is free. Then S11, S9, S12.
 
 ## 6. Not done, on purpose
 
-- **Uncertainty of arm differences.** No bootstrap is run. The per-init scores of every arm
-  (`verif/by_init.nc` in its results folder) keep what a block bootstrap over inits needs, so it
-  can be added later without a new inference or verification.
+- **Uncertainty of arm differences.** No bootstrap is run. The per-init sums of every arm
+  (`verif/by_init.nc`, and the anomaly moments of `verif/anom.nc`, in its results folder) keep
+  what a block bootstrap over inits needs. They are on the arm's own samples: a bootstrap of a
+  difference needs them on the samples both arms share, which is the open decision of section
+  7, item 3. With that, it can be added without a new inference.
 - **The report-config refactor of `deep_lst/evaluate.py`** and the merge of the hydrostates
   branch are separate work.
 
@@ -220,3 +241,11 @@ stop of S6. S2 fits wherever a session is free. Then S11, S9, S12.
 1. Buffer of the generalisation run: 250 km outside the regions, or a smaller one inside (S11).
 2. Whether the diagnostic model without LST history is trained as well. The decided diagnostic
    model keeps the LST history; reviewer 2 describes a model without past LST.
+3. How *compare* scores every arm on the samples of the reference while it reads the per-arm
+   verification files, which hold each arm's own samples. They differ for another init fill
+   (with `init_fill` none there is no forecast where the init is unobserved: 43 % of the
+   (init, site) pairs of `eval_mtg_new_val`) and for `persist_init` without a valid value in
+   the lookback. Either the verify passes of an arm take the reference forecast as a sample
+   mask, or *compare* requires equal counts and refuses otherwise (S4).
+4. Whether the diurnal sums keep the init month per pixel on the dense regions: on `zambia`
+   the file grows from about 0.8 GB to about 9.6 GB (S4).

@@ -15,11 +15,11 @@ from deep_lst.evaluation.derive import derive_verif_products, diurnal_scores, so
 from deep_lst.evaluation.gifs import month_fields, monthly_verif_path, render_standard_gifs
 from deep_lst.evaluation.masks import register_month_windows
 from deep_lst.evaluation.plots import (
-    COLORS,
     DIURNAL_EFFICIENCY_ROWS,
     DIURNAL_ERROR_ROWS,
     REGION_STYLES,
     apply_print_style,
+    baseline_kinds,
     plot_acc_r2,
     plot_acc_r2_regions,
     plot_amplitude_error,
@@ -217,7 +217,7 @@ def main():
     else:
         print(f"Skipping the diurnal figures: no {diurnal_path} (verif_diurnal)")
 
-    write_verif_tables(pooled, days, verification_dir(args, "tables"), list(COLORS))
+    write_verif_tables(pooled, days, verification_dir(args, "tables"), baseline_kinds(pooled["rmse_ss"]))
     groups = _row_groups(pooled)
     # Bars and summaries draw the regime groups where verified, else the "All" group.
     plot_score_bars(pooled, days, groups, plots_dir)
@@ -241,7 +241,7 @@ def main():
     plot_site_forecasts(args, plots_dir)
     plot_example_forecasts(args, plots_dir)  # one good and one bad pixel of this eval set, any selection
     if regions:  # one example pixel per KG regime: needs the regime windows (train domain)
-        plot_regime_forecasts(args, plots_dir)
+        plot_regime_forecasts(args, plots_dir, days=(1, horizon))
     # Animated maps: the bias by forecast day always; the month pairs where verif_pixel
     # --monthly has run (gifs.py).
     render_standard_gifs(args, pixel_daily, plots_dir)

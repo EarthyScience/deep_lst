@@ -134,14 +134,14 @@ assets/
   spatial/    indices_<name>.npz              which pixels   (per selection / evaluation set)
   temporal/   time_indices_<split>.npz        which hours    (fixed)
   statistics/ <modality>_stats_<name>.zarr    normalisation  (per training selection)
-  baselines/  <kind>/<name>.nc                reference forecasts (per evaluation set)
+  baselines/  <kind>/<name>.nc                reference forecasts (per selection of an evaluation set)
   static/     <kind>_init_state_<name>.nc     site states at init (optional, verification only)
 ```
 
 The important dependency: **statistics and the preload cache are keyed on the training
 selection.** A new selection needs new statistics (section 4.4) and builds a new cache
-(section 4.6). Baselines are keyed on evaluation sets and are untouched by a new training
-selection.
+(section 4.6). Baselines are keyed on the pixel selections of the evaluation sets and are
+untouched by a new training selection.
 
 `assets/static/` is optional: the vegetation and hydrological states at init that the
 verification attaches where they exist, written by `scripts/assets/fvc_init_state.py` and
@@ -205,7 +205,16 @@ time axis). The names used by the config are `_temporal_train`, `_temporal_val`,
 `splits.test.temporal` in `conf/train.yaml` and `temporal: statistics` in
 `conf/statistics.yaml`. They are generated with the temporal-selection scripts in
 `eodata_slim/scripts/time_selection/` and provided together with the other assets; you should
-not need to regenerate them.
+not need to regenerate them. A period inside an existing split is written by
+`scripts/assets/temporal_period.py`, which needs no eodata, for example the July and August of
+the test year that `eval_mtg_new_val_jul_aug` reads:
+
+```
+python scripts/assets/temporal_period.py --name test_jul_aug --start 2024-07-01 --end 2024-09-01
+```
+
+It keeps every hour of the parent split (`--parent`, default `test`) in the period, so a bad day
+of the parent stays out, and writes `time_indices_<name>.npz` with its `_meta.json`.
 
 ### 4.6 The preload cache
 
@@ -237,8 +246,13 @@ Old caches are never deleted automatically; watch your tscratch quota.
 are physical reference forecasts per evaluation set, extracted by
 `scripts/assets/run_baselines.py --region <eval name> --test_year <year> --force_sparse` (SLURM
 job: `scripts/assets/run_baselines.sh`; all evaluation sets in use:
-`scripts/assets/launch_baselines.sh`). The files are named as the verification looks them up
-for the evaluation set, and written per pixel like the forecast stores. They are extracted from
+`scripts/assets/launch_baselines.sh`). The files are named after the pixel selection of the
+evaluation set (`splits.test.spatial` of `conf/eval/<eval name>.yaml`), and every evaluation set
+on that selection uses them: `eval_mtg_new_val_jul_aug` those of `eval_mtg_new_val`. An eval
+name without an eval file (results of other branches) is looked up by the name, as before
+(`ExperimentPaths.baseline_spatial`). A file holds one test year; the verification stops when
+it holds none of the valid times of a forecast, as for the sets of the validation year
+`eval_mtg_val` and `eval_mtg_new`. The files are written per pixel like the forecast stores. They are extracted from
 the data stores, so they have to be extracted again when the stores change. Only verification
 and the analyses need them; training does not.
 
@@ -452,6 +466,15 @@ python -m deep_lst.evaluate    --experiment <run> --eval_name <eval> --version v
 
 A fourth pass, `verif_diurnal` (called with `--experiment`, `--eval_name` and `--version`), feeds
 the diurnal figures; `evaluate` skips them when it has not run.
+
+The passes write sums, not scores, into `verif/`, so that scores can be pooled exactly later:
+`by_init.nc` per (window, init, lead), `by_pixel.nc` per (window, lead, pixel), the anomaly
+moments of `anom.nc` per (window, init, lead), and `diurnal.nc` per (month of the init, solar
+hour, forecast day, pixel). `evaluate` pools the init and the month out first; a grouping by
+the month or the hour of the init pools within the group, and a correlation is formed from the
+pooled moments, never averaged. The init dimension makes `anom.nc` of `eval_mtg_new_val`
+(63 windows, 1460 inits) about 1 GB; the month makes `diurnal.nc` twelve times larger, about
+0.3 GB on 500 sites and 10 GB on the 16,240 pixels of `zambia`.
 
 For the launcher this is the stage `evaluate`: the four passes per run and evaluation set, and
 `evaluate` as a job that depends on them. The windows and the memory of the passes come from

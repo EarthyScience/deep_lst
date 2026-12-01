@@ -41,10 +41,11 @@ def main():
     signed_error = initilised["LST"] - observed
     errors = {"model": signed_error**2}
     references = {}
-    files = baseline_files(args.paths, args.spatial)
-    for baseline, name in REFERENCES.items():
+    files = baseline_files(args.paths, args.spatial, args.baselines)
+    for baseline, path in files.items():
+        name = REFERENCES[baseline]
         reference = xr.DataArray(
-            baseline_cube(files[baseline], initilised), dims=("init", "lead", "pixel"), coords=initilised.coords
+            baseline_cube(path, initilised), dims=("init", "lead", "pixel"), coords=initilised.coords
         )
         references[name] = reference
         errors[name] = (reference - observed) ** 2
