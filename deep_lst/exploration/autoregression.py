@@ -342,7 +342,4 @@ def main():
 
 
 if __name__ == "__main__":
-    pixels = center_pixels()
-    names = list(pixels)
-    store_rows = np.array([pixels[name][0] for name in names])
-    print(f"loading {len(names)} centre pixels from {LST_STORE} (days {DAY_RANGE[0]}..{DAY_RANGE[1]})...")
+    main()
