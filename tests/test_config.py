@@ -65,6 +65,31 @@ def test_the_combinations_in_use_are_valid(overrides):
     validate_config(_config(overrides))
 
 
+def test_training_loader_settings_allow_batch_size_one_and_zero_workers():
+    validate_config(_config(["training.batch_size=1", "training.num_workers=0"]))
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("batch_size", "0"),
+        ("batch_size", "-1"),
+        ("batch_size", "invalid"),
+        ("batch_size", "1.5"),
+        ("batch_size", "true"),
+        ("batch_size", '"2"'),
+        ("num_workers", "-1"),
+        ("num_workers", "invalid"),
+        ("num_workers", "1.5"),
+        ("num_workers", "false"),
+        ("num_workers", '"2"'),
+    ],
+)
+def test_training_loader_settings_reject_invalid_values(field, value):
+    with pytest.raises(ValueError, match=rf"^training\.{field} must be"):
+        validate_config(_config([f"training.{field}={value}"]))
+
+
 def test_diagnostic_objective_refuses_a_data_option_with_a_prognostic():
     with pytest.raises(ValueError, match="objective=diagnostic needs a data option without prognostics"):
         validate_config(_config(["objective=diagnostic", "data=full"]))
