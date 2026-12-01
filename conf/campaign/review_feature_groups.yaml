@@ -1,0 +1,8 @@
+stages: [evaluate, compare]
+runs: [v19_mlp_rollout_smoothl1_h24_full, v19_mlp_rollout_smoothl1_h24_full_notcc, v19_mlp_rollout_smoothl1_h24_noera5land]
+evals: [eval_mtg_new_val]
+
+compare:
+  reference: v19_mlp_rollout_smoothl1_h24_full
+  group_by: [init_hour, init_month, solar_hour]
+  # windows" # [all, kg_arid, kg_arid_day, kg_arid_night]

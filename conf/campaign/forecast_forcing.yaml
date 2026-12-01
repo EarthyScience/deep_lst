@@ -19,3 +19,5 @@ variants:
         variables: [stl1, stl2, swvl1, swvl2, t2m, d2m]
         mode: source
         source: era5_degraded
+    compare:
+      group_by: [init_hour, solar_hour]

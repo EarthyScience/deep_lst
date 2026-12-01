@@ -10,5 +10,5 @@ splits:
 # What deep_lst/launch.py verifies on this eval set: window sets or single windows of
 # deep_lst/evaluation/masks.py, and the memory of one verify pass.
 verification:
-  windows: [plain, green, fvc]
+  windows: [plain, green, fvc, kg]
   memory: 320G
