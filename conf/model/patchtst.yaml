@@ -11,4 +11,4 @@ activation: gelu
 attention: causal
 static_encoding: integer
 diagnostic_history: true
-norm_first: false # not active
+norm_first: true   # pre-norm layers + a final LayerNorm; post-norm (false) diverged for lb024 at epoch 33

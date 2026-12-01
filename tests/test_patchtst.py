@@ -14,6 +14,7 @@ Covered:
     - history tokens see the query token only under full attention
   configuration
     - model=patchtst composes, builds a PatchTST and packs like the other backbones
+    - its default is pre-norm layers with a final LayerNorm; post-norm has no final norm
     - a lookback that is not a multiple of the patch size fails in validate_config
   objective and inference
     - one RolloutLoss call gives a finite loss and finite gradients
@@ -63,9 +64,9 @@ RENAMED_PARAMETERS = {
 }
 
 
-def _model(patch_size, attention="causal", lookback=WINDOW):
+def _model(patch_size, attention="causal", lookback=WINDOW, norm_first=False):
     torch.manual_seed(0)
-    config = {**CONFIG, "attention": attention, "patch_size": patch_size}
+    config = {**CONFIG, "attention": attention, "patch_size": patch_size, "norm_first": norm_first}
     model = PatchTST(N_PROGNOSTIC, N_DIAGNOSTIC, N_INPUT, N_FORCING_CONTEXT, lookback, config)
     return model.eval()
 
@@ -293,8 +294,33 @@ def test_model_option_has_the_keys_of_the_transformer_option():
 
     assert set(patched) == set(transformer) | {"patch_size"}
     for key, value in transformer.items():
-        if key != "name":
+        if key not in ("name", "norm_first"):
             assert patched[key] == value, key
+    assert patched["norm_first"] is True
+    assert transformer["norm_first"] is False
+
+
+def test_pre_norm_layers_end_in_one_layer_norm_and_train():
+    config = _compose(["model=patchtst", "objective=rollout", "loss=smoothl1", "horizon=h24", "data=full"])
+    train_view = split_views(config)["train"]
+    model = build_model(config, train_view, config["window"]["lookback"])
+    assert all(layer.norm_first for layer in model.encoder.layers)
+    assert isinstance(model.encoder.norm, torch.nn.LayerNorm)
+
+    small = _model(patch_size=6, lookback=24, norm_first=True)
+    small.train()
+    state, context, step = _inputs(lookback=24)
+    state[1, :6] = float("nan")
+    out = small(state, context, step)
+    out.square().mean().backward()
+
+    assert torch.isfinite(out).all()
+    unused = [name for name, parameter in small.named_parameters() if parameter.grad is None]
+    assert unused == []
+
+
+def test_post_norm_has_no_final_norm():
+    assert _model(patch_size=6).encoder.norm is None
 
 
 def test_collator_packs_for_patchtst_like_for_the_other_backbones():

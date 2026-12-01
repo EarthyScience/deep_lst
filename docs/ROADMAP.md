@@ -144,6 +144,12 @@ launch, on one GPU at a batch of 512: the lookback of 336 hours needs 44 GB, the
 four GPUs with a batch of 128 each, so the six arms of the series share one layout. Validation
 and test samples are the same for every lookback; only the first training start shifts.
 State 2026-11-30: merged into `clean_develop`.
+State 2026-12-01: the first B024 run (post-norm layers, as in the transformer) diverged at
+epoch 33: training loss from 0.021 to 3.6 within about 150 steps, at a learning rate of about
+2.5e-4, with gradient clipping at 1.0 and bf16. All patch trainings were cancelled. The patched
+arms now use pre-norm layers with a final LayerNorm (`model.norm_first: true`, the default of
+`conf/model/patchtst.yaml`); A0 and A1 stay post-norm, so the patch arms differ from A0 in the
+tokenisation and in the place of the normalisation.
 
 **S3. Overrides and variants.** Blocks 1 and 3: `deep_lst/dataset/overrides.py` with the modes
 `persist_init` and `source` (the interface of a forcing source, no source yet), the `variants`
