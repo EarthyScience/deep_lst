@@ -191,6 +191,27 @@ class ExperimentPaths:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
+    def campaign_dir(self, campaign: str, eval_name: str) -> Path:
+        """Folder of the stage compare of a campaign on one eval set: the comparison of its arms,
+        and in arms/<arm>/verif the verification of every arm but the reference on the samples
+        of the reference (deep_lst/evaluation/compare.py). Not created here."""
+        return self.results_root / "campaigns" / campaign / eval_name
+
+    def arm_dir(self, campaign: str, eval_name: str, arm: str) -> Path:
+        """Folder of one arm of a campaign (arm_name) in its comparison. Not created here."""
+        return self.campaign_dir(campaign, eval_name) / "arms" / arm
+
+
+def arm_name(run: str, variant: str | None = None) -> str:
+    """An arm of a campaign: the plain forecast of a run, <run>, or a variant, <run>/<variant>."""
+    return run if variant is None else f"{run}/{variant}"
+
+
+def split_arm(arm: str) -> tuple[str, str | None]:
+    """(run, variant) of an arm name; variant None for the plain forecast."""
+    run, _, variant = arm.partition("/")
+    return run, variant or None
+
 
 def stats_spatial(dataset_cfg: dict) -> str:
     """Spatial tag of the statistics a dataset normalizes with.

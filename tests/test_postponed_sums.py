@@ -233,3 +233,17 @@ def test_acc_of_a_group_comes_from_its_summed_moments():
     july = (initilised["init"].dt.month.values == 7)[:, None, None] & both
     assert float(acc_by_month.sel(month=7)) == pytest.approx(np.corrcoef(f[july], o[july])[0, 1], rel=1e-6)
     assert float(acc_all) != pytest.approx(float(acc_by_month.mean()), rel=1e-4)  # never the mean of months
+
+
+def test_without_the_month_the_sums_are_those_of_the_period():
+    initilised, observed, references = synthetic_cubes()
+    period = diurnal_sums(initilised, observed, references, by_month=False)
+    assert period["n"].dims == ("hour", "day", "pixel")
+    summed = diurnal_sums(initilised, observed, references).sum("month")
+    for name in period.data_vars:
+        np.testing.assert_allclose(period[name].values, summed[name].values, rtol=RTOL, err_msg=name)
+    amplitude = amplitude_sums(initilised, observed, references, by_month=False)
+    assert amplitude["n"].dims == ("day", "pixel")
+    np.testing.assert_allclose(
+        amplitude["se_model"].values, amplitude_sums(initilised, observed, references).sum("month")["se_model"].values
+    )

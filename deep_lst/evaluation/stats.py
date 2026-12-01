@@ -260,10 +260,18 @@ def local_solar_hour(init_hour, lead, lon):
     return np.floor(solar).astype(int)
 
 
-def init_months(initilised):
-    """The months (1-12) the inits fall in, and the position of every init among them."""
+def init_months(initilised, by_month=True):
+    """The months (1-12) the inits fall in, and the position of every init among them.
+    by_month=False puts every init into one bin, month 0, which the sums then drop."""
+    if not by_month:
+        return np.array([0]), np.zeros(initilised.sizes["init"], dtype=int)
     months, position = np.unique(initilised["init"].dt.month.values, return_inverse=True)
     return months, position
+
+
+def _month_layout(sums, by_month):
+    """The sums as written: with the month of the init, or without it (by_month=False)."""
+    return sums if by_month else sums.isel(month=0, drop=True)
 
 
 def _bin_hourly(sums, weights, bins, day, n_months, n_px):
@@ -274,19 +282,22 @@ def _bin_hourly(sums, weights, bins, day, n_months, n_px):
         sums[name][:, :, day] += binned.reshape(n_months, 24, n_px)
 
 
-def diurnal_sums(initilised, observed, references):
+def diurnal_sums(initilised, observed, references, by_month=True):
     """MODEL_SUMS per (month of the init, local solar hour, forecast day, pixel) over the
     samples where model, obs and the climatology are all valid, and REFERENCE_SUMS of every
     reference in `references` (name -> (init, lead, pixel) cube; 'clim' is required, it
     defines the anomalies) on those samples where the reference is itself valid. The month
-    is that of the init, so every month holds whole forecasts along the lead. Lead by lead,
-    so nothing larger than one (init, pixel) slab is allocated besides the cubes and the sums."""
+    is that of the init, so every month holds whole forecasts along the lead. by_month=False
+    drops the month: the sums per (local solar hour, forecast day, pixel) of the whole period,
+    for the dense regions, where the month would multiply a large file by twelve. Lead by
+    lead, so nothing larger than one (init, pixel) slab is allocated besides the cubes and
+    the sums."""
     forecast = initilised["LST"].values
     n_init, n_lead, n_px = forecast.shape
     leads = initilised["lead"].values
     n_days = int((leads[-1] - 1) // 24 + 1)
     init_hour = initilised["init"].dt.hour.values
-    months, month_position = init_months(initilised)
+    months, month_position = init_months(initilised, by_month)
     n_months = len(months)
     lon = initilised["lon"].values
     pixel = np.broadcast_to(np.arange(n_px)[None, :], (n_init, n_px))
@@ -342,7 +353,7 @@ def diurnal_sums(initilised, observed, references):
     data = {}
     for name, values in sums.items():
         data[name] = (("month", "hour", "day", "pixel"), values)
-    return xr.Dataset(data, coords=coords)
+    return _month_layout(xr.Dataset(data, coords=coords), by_month)
 
 
 def _amplitude(values, valid):
@@ -354,18 +365,19 @@ def _amplitude(values, valid):
     return (high - low).astype(np.float64)
 
 
-def amplitude_sums(initilised, observed, references, min_hours=MIN_OBSERVED_HOURS):
+def amplitude_sums(initilised, observed, references, min_hours=MIN_OBSERVED_HOURS, by_month=True):
     """AMPLITUDE_MODEL_SUMS per (month of the init, forecast day, pixel): for every
     (init, pixel, day) with at least min_hours hours valid for model, obs and climatology,
     the diurnal amplitude (max - min over those hours) of the model and of the obs; summed
     over the inits of a month the count, the signed and squared amplitude errors and the obs
     amplitude. AMPLITUDE_REFERENCE_SUMS likewise for every reference in `references`, over
     the hours where the reference is valid as well (the obs amplitude taken over the same
-    hours). Days with fewer hours are skipped, their amplitude being truncated."""
+    hours). Days with fewer hours are skipped, their amplitude being truncated. by_month=False
+    drops the month, as in diurnal_sums."""
     forecast = initilised["LST"].values
     n_init, n_lead, n_px = forecast.shape
     n_days = n_lead // 24
-    months, month_position = init_months(initilised)
+    months, month_position = init_months(initilised, by_month)
     n_months = len(months)
     # bin of every (init, pixel): month position * n_px + pixel
     cell = month_position[:, None] * n_px + np.arange(n_px)[None, :]
@@ -400,7 +412,7 @@ def amplitude_sums(initilised, observed, references, min_hours=MIN_OBSERVED_HOUR
     data = {}
     for name, values in sums.items():
         data[name] = (("month", "day", "pixel"), values)
-    return xr.Dataset(data, coords=coords)
+    return _month_layout(xr.Dataset(data, coords=coords), by_month)
 
 
 def amplitude_cells(forecast, observed, references, peak, trough, min_hours=MIN_OBSERVED_HOURS):

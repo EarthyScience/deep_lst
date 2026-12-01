@@ -513,6 +513,7 @@ evaluates a run on the set; an option without the block cannot be evaluated thro
 | `verification.windows` | what the verify passes get as `--windows`: window sets (`plain`, `kg`, `fvc`, `green`; `WINDOW_SETS` in `deep_lst/evaluation/masks.py`) or single windows |
 | `verification.memory` | memory request of one verify pass, e.g. `500G` |
 | `verification.monthly_maps` | `true` adds a `verif_pixel` pass with the twelve month windows, for the month gifs. Default `false`. |
+| `verification.diurnal_months` | whether `verif_diurnal` keeps the month of the init in its sums per pixel. Default: yes on site selections (`anchor: mtg`), no on the dense regions (`anchor: seviri`: `antananarivo`, `bouamir`, `dahra`, `gobabeb`, `johannesburg`, `passage`, `sahel_niger`, `west_africa`, `yangambi`, `zambia`), where the month would make the file twelve times larger (about 10 GB on `zambia`). |
 | `verification.baselines` | the reference forecasts the verify passes score and the tables and figures show: any of `clim_smooth`, `persistence`, `era5land` (ERA5-Land skin temperature), always with the first two, which the anomalies, the maps and the site figures need. Default: all three. Read by the verify passes themselves (`deep_lst.evaluation.common.reference_baselines`), so a pass run by hand scores the same. `eval_mtg_new_val_jul_aug` leaves out `era5land` (reviewer item A4). |
 
 ---
@@ -617,14 +618,15 @@ The group is called `experiments` because `experiment` is a key of `conf/infer.y
 
 | Key of `launch` | Default | Meaning |
 |---|---|---|
-| `stages` | required | any of `train`, `infer`, `evaluate`, `analyse` |
-| `evals` | required with `infer` or `evaluate` | options of the group `eval` (section 5.1) |
+| `stages` | required | any of `train`, `infer`, `evaluate`, `analyse`, `compare` |
+| `evals` | required with `infer`, `evaluate` or `compare` | options of the group `eval` (section 5.1) |
 | `seeds` | the seed of the run | the run once per seed. A seed other than the run's own gives the replicate `<run>_s<seed>`. |
 | `slurm.train` | `gpu_<model>` | profile of the training jobs |
 | `slurm.infer` | `gpu_infer` | profile of the inference jobs |
 | `evaluate.months` | none | months (1 to 12) passed to the verify passes and to `deep_lst/evaluate.py` as `--months` |
 | `analyses` | required with `analyse` | options of the group `analyses` (section 6). An analysis runs on the evaluation set its option names; that set needs the run's forecast, so list it under `evals` unless the forecast exists. |
 | `variants` | none | variants of the inference (section 8.2): `infer` and `evaluate` run for each of them on every evaluation set, next to the plain forecast |
+| `compare` | see section 8.2 | the settings of the stage `compare` (section 8.2) |
 
 ### 8.2 Campaigns
 
@@ -633,7 +635,7 @@ several runs at once. Plain yaml, not a Hydra group. It has the keys of a launch
 
 | Key | Default | Meaning |
 |---|---|---|
-| `runs` | required | run names. The stage `train` needs the experiment file of each; `infer`, `evaluate` and `analyse` need the trained run only. With `seeds`, every run needs its experiment file. |
+| `runs` | required | run names. The stage `train` needs the experiment file of each; `infer`, `evaluate`, `analyse` and `compare` need the trained run only. With `seeds`, every run needs its experiment file. |
 
 ### Variants
 
@@ -660,6 +662,48 @@ campaign: the overrides against the inputs of the run, the init fill against its
 A variant that only names the init fill a run was trained with is skipped for that run: it is
 the plain forecast. The outputs of a variant are in its folder (section 5);
 `conf/campaign/review_inputs.yaml` is an example.
+
+### The stage `compare`
+
+The stage `compare` puts the arms of a campaign into one table and one figure per evaluation
+set. An arm is the plain forecast of a run, `<run>`, or a variant of it, `<run>/<variant>`;
+a campaign has one arm per run and per variant that changes the run's forecast. One arm is
+the reference. Every other arm is scored on the samples where the reference has a forecast:
+its verify passes run once more with the reference's forecast store as a sample mask, into
+the campaign's folder, and leave the arm's own verification as it is. Where an arm has no
+forecast at a sample of the reference, it is scored on the overlap and its coverage (its
+count over the reference's) is in the table. The reference itself is not verified again.
+
+```yaml
+stages: [infer, evaluate, compare]
+runs: [v18_mlp_smoothl1_h24_full]
+evals: [eval_mtg_new_val_jul_aug]
+variants:
+  soil_persist:
+    overrides:
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+compare:
+  group_by: [init_hour]
+```
+
+Every key of the block `compare` is optional:
+
+| Key of `compare` | Default | Meaning |
+|---|---|---|
+| `reference` | the plain forecast of the first run | the arm the others are scored against, `<run>` or `<run>/<variant>` |
+| `metrics` | `[rmse, bias, skill, acc, r2]` | the scores: RMSE, bias, skill against every baseline of the evaluation set, centered anomaly correlation, anomaly R2 |
+| `windows` | `all`, `day`, `night` and the Koeppen-Geiger groups, as far as verified | windows of the verification (`verification.windows` of the evaluation set) |
+| `days` | every forecast day | the forecast days of the table |
+| `group_by` | none | scores also per `init_hour`, `init_month` (of the init) or `solar_hour` (local solar hour of the valid time, by forecast day, windows `all` and the Koeppen-Geiger groups only), besides all inits |
+
+The scores pool the sums of the verification over the inits of a group and over the leads of a
+forecast day before they are formed; a correlation comes from the pooled moments. The outputs,
+in `results/campaigns/<campaign>/<eval>/`: `compare.csv` (every arm, group, window and forecast
+day, each score with its difference to the reference, the count and the coverage),
+`compare_<score>.tex` (the arms by window and forecast day), `compare.pdf` (the scores by lead
+hour, a column per window), `compare_<grouping>.pdf` (the same per group), `compare.nc` (the
+scores by lead hour), and `arms/<arm>/verif/` (the verification of every arm but the
+reference). `conf/campaign/v18_soil_jul_aug.yaml` is an example.
 
 ### 8.3 `conf/slurm/`
 

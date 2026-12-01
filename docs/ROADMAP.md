@@ -39,7 +39,7 @@ The rule for all of it: an experiment is a file that composes in
 |---|---|---|
 | New weights (train, finetune) | one file in `conf/experiments/` | `experiments/<run>/version_0/` |
 | Same weights, modified inputs (variant) | *variants* block in a file in `conf/campaign/` | `experiments/<run>/version_0/results/analyses/<variant>/<eval>/` |
-| Comparison of arms | stage *compare* of a campaign | *results/campaigns/\<campaign\>/\<eval\>/* |
+| Comparison of arms | stage `compare` of a campaign | *results/campaigns/\<campaign\>/\<eval\>/* |
 
 A variant folder has the layout of an eval folder: forecast store, `verif`, `scores`, `tables`,
 `plots`. The standard verification runs on it unchanged.
@@ -86,9 +86,11 @@ missing IFS init raises; ERA5 is never substituted.
 **Block 3: variants in the launcher.** `deep_lst/launch.py` reads the *variants* block and fans
 the stages `infer` and `evaluate` out per run, eval set and variant.
 
-**Block 4: stage *compare*.** `deep_lst/evaluation/tables_ablation.py` is reworked into it:
-the arms of a campaign in one table and one figure, by lead day, day and night, climate regime
-and init hour. Every arm is scored on the samples of the reference arm.
+**Block 4: stage `compare`.** `deep_lst/evaluation/compare.py`, which replaces the former
+ablation table: the arms of a campaign in one table and one figure, by lead day, day and night,
+climate regime and init hour. Every arm is scored on the samples of the reference arm: its
+verify passes run once more with the reference's forecast as a sample mask, into the
+campaign's folder.
 
 ## 4. Experiment register
 
@@ -166,7 +168,8 @@ over months. Gate: summed over the new dimension, the files reproduce those of t
 The stage *compare* reads these files; a campaign names, for its arms, the metrics (RMSE,
 bias, skill against a baseline, ACC), the windows, the lead days and a grouping by init month,
 init hour or solar hour.
-State 2026-12-01: everything but Block 4 built on `mw/ifs-eval-compare`, not merged. Eval set
+State 2026-12-01: built on `mw/ifs-eval-compare`, phases A and B committed (80ffcf2), Block 4
+not yet; not merged. Eval set
 `eval_mtg_new_val_jul_aug` (temporal index `test_jul_aug`, written by
 `scripts/assets/temporal_period.py`, 124 inits x 500 sites), the lookup by selection
 (`ExperimentPaths.baseline_spatial`, by name for eval names without an eval file), a stop for a
@@ -175,7 +178,22 @@ baseline of another year, `verification.baselines`. Gate passed for the v18 MLP
 pixels and missing values, LST_pred within 6.1e-5 K, LST_obs within 3.1e-5 K (tolerance
 1e-4 K; bitwise is not possible against that store). Gate of the additions passed on the same
 run's full year: all anomaly sums and 34 of 38 diurnal sums bitwise, the four obs-square sums
-within 4.4e-15, derived scores within 5.7e-9 (an NSE). Block 4 waits for section 7, item 3.
+within 4.4e-15, derived scores within 5.7e-9 (an NSE). Evaluate on the full year in the new
+layout gives the tables of the old one (`anomaly.csv` differs in the last float64 digit, at most
+6.4e-16; its `.tex` is identical); evaluate of the v18 run on `zambia` after the lookup change
+gives the present tables and bitwise the present scores.
+Decided 2026-12-01: an arm is verified on the reference's samples by a mask in its verify passes
+(the reference is not verified again); the dense regions keep no init month in the diurnal sums
+(`verification.diurnal_months`, default by the anchor of the eval set); `anom.nc` of about 1 GB
+per run on `eval_mtg_new_val` is accepted. Block 4 built: stage `compare` in
+`deep_lst/launch.py`, `deep_lst/evaluation/compare.py`, the block `compare` of a campaign
+(reference, metrics, windows, days, grouping by init hour, init month or solar hour), example
+`conf/campaign/v18_soil_jul_aug.yaml` (the v18 MLP and its soil held at init; a gated variant is
+refused, the run has no diagnostic LST). Gates on it: the reference verified as an arm with
+itself as mask gives every score with difference 0 (bitwise); the reference's RMSE in compare
+equals that of evaluate in all 36 (window, day) cells (bitwise). Soil held at init: RMSE +0.18 K
+on day 1 to +0.45 K on day 6, coverage 1. The same set inferred on a GPU (fp16): LST_pred within
+0.025 K of the CPU store (mean 0.002 K), RMSE within 7e-5 K.
 
 **S5. Climatology variants.** For the state: modes *climatology* and *mask*, from the smoothed
 climatology of `deep_lst/baselines/climatology.py`, normalised with the statistics of the run.
@@ -228,11 +246,11 @@ stop of S6. S2 fits wherever a session is free. Then S11, S9, S12.
 
 ## 6. Not done, on purpose
 
-- **Uncertainty of arm differences.** No bootstrap is run. The per-init sums of every arm
-  (`verif/by_init.nc`, and the anomaly moments of `verif/anom.nc`, in its results folder) keep
-  what a block bootstrap over inits needs. They are on the arm's own samples: a bootstrap of a
-  difference needs them on the samples both arms share, which is the open decision of section
-  7, item 3. With that, it can be added without a new inference.
+- **Uncertainty of arm differences.** No bootstrap is run. The per-init sums of a comparison
+  keep what a block bootstrap over inits needs, on the samples the arms share: `verif/by_init.nc`
+  and `verif/anom.nc` of the reference in its results folder, and those of every other arm in
+  *results/campaigns/\<campaign\>/\<eval\>/arms/\<arm\>/verif/*. It can be added without a new
+  inference or verification.
 - **The report-config refactor of `deep_lst/evaluate.py`** and the merge of the hydrostates
   branch are separate work.
 
@@ -241,11 +259,3 @@ stop of S6. S2 fits wherever a session is free. Then S11, S9, S12.
 1. Buffer of the generalisation run: 250 km outside the regions, or a smaller one inside (S11).
 2. Whether the diagnostic model without LST history is trained as well. The decided diagnostic
    model keeps the LST history; reviewer 2 describes a model without past LST.
-3. How *compare* scores every arm on the samples of the reference while it reads the per-arm
-   verification files, which hold each arm's own samples. They differ for another init fill
-   (with `init_fill` none there is no forecast where the init is unobserved: 43 % of the
-   (init, site) pairs of `eval_mtg_new_val`) and for `persist_init` without a valid value in
-   the lookback. Either the verify passes of an arm take the reference forecast as a sample
-   mask, or *compare* requires equal counts and refuses otherwise (S4).
-4. Whether the diurnal sums keep the init month per pixel on the dense regions: on `zambia`
-   the file grows from about 0.8 GB to about 9.6 GB (S4).

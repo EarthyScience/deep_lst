@@ -163,3 +163,51 @@ def test_period_takes_the_hours_of_the_parent_split():
     assert hours[-1] == 70128 + 244 * 24 - 1
     with_gap = np.setdiff1d(parent, hours[:24])  # a bad day in the parent stays out
     assert len(temporal_period.period_indices(with_gap, "2024-07-01", "2024-09-01")) == 61 * 24
+
+
+@pytest.mark.parametrize(
+    "eval_name, by_month",
+    [
+        (JUL_AUG, True),
+        ("eval_mtg_new_val", True),
+        ("train_mtg_new", True),
+        ("zambia", False),  # dense regions, anchor seviri
+        ("sahel_niger_s7", False),
+        ("west_africa", False),
+        ("eval_mtg_hydrostates_val", True),  # no eval file
+    ],
+)
+def test_diurnal_sums_keep_the_month_on_site_selections_only(eval_name, by_month):
+    assert common.diurnal_by_month(eval_name) is by_month
+
+
+def test_eval_set_can_set_the_month_itself(monkeypatch):
+    setting = {"splits": {"test": {"anchor": "seviri"}}, "verification": {"diurnal_months": True}}
+    monkeypatch.setattr(common, "eval_set_config", lambda name: setting)
+    assert common.diurnal_by_month("any") is True
+
+
+def test_solar_hour_figures_draw_two_baselines(tmp_path):
+    from deep_lst.evaluation.derive import solar_hour_month_scores, solar_hour_scores
+    from deep_lst.evaluation.plots import plot_error_skill_by_solar_hour, plot_solar_hour_months
+
+    inits = pd.date_range("2024-07-01", "2024-08-31T18", freq="6h")
+    leads = np.arange(1, 25)
+    shape = (inits.size, leads.size)
+    by_init = xr.Dataset(
+        {
+            "mse_model": (("init", "lead"), np.full(shape, 2.0)),
+            "mse_baseline": (("baseline", "init", "lead"), np.full((2,) + shape, 4.0)),
+            "n": (("init", "lead"), np.ones(shape)),
+        },
+        coords={"init": inits, "lead": leads, "baseline": ["clim_smooth", "persistence"]},
+    )
+    plot_error_skill_by_solar_hour(solar_hour_scores(by_init, 1.0), tmp_path)
+    plot_solar_hour_months(solar_hour_month_scores(by_init, 1.0), tmp_path / "months")
+    drawn = sorted(path.name for path in tmp_path.rglob("*.pdf"))
+    assert drawn == [
+        "error_skill_by_solar_hour.pdf",
+        "rmse_by_solar_hour.pdf",
+        "skill_by_solar_hour_clim_smooth.pdf",
+        "skill_by_solar_hour_persistence.pdf",
+    ]
