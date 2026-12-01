@@ -194,6 +194,7 @@ itself as mask gives every score with difference 0 (bitwise); the reference's RM
 equals that of evaluate in all 36 (window, day) cells (bitwise). Soil held at init: RMSE +0.18 K
 on day 1 to +0.45 K on day 6, coverage 1. The same set inferred on a GPU (fp16): LST_pred within
 0.025 K of the CPU store (mean 0.002 K), RMSE within 7e-5 K.
+Merged into `clean_develop` (313b9ab).
 
 **S5. Climatology variants.** For the state: modes *climatology* and *mask*, from the smoothed
 climatology of `deep_lst/baselines/climatology.py`, normalised with the statistics of the run.
@@ -206,15 +207,22 @@ years before the test year.
 mode *source* for a series on valid time. Arm A' degrades every variable that arm B takes from
 IFS, the six ERA5-Land inputs included. Report: disaggregated against hourly ERA5 by hour of
 day, arm A against A'. **Stop: Marieke decides whether A' is close enough to continue.**
-State 2026-12-01: built on `mw/forcing-3hourly`, not merged. Functions in
+State 2026-12-01: merged into `clean_develop` (4d9191a). Functions in
 `deep_lst/preprocessing/forcing_disaggregation.py` (instantaneous variables linear between the
 stamps, `strd` and `tp` in equal thirds, `ssrd` by the sun's height); source `era5_degraded` in
 `deep_lst/dataset/forcing_sources.py`, built in memory per dataset (on `eval_mtg_new_val`: 22 s,
-2.3 GB for the 13 variables), inits on the 3-hour grid only; campaign
-`conf/campaign/forecast_forcing.yaml`, for now on `eval_mtg_new_val` (to become
-`eval_mtg_new_val_jul_aug` with S4). Gate passed on the run without `tcc`: in 300 samples every
-hour up to the init is bitwise the stored one, every other channel unchanged. Report part 1
-(degraded against hourly, July and August 2024): `.md/degraded_vs_hourly.py`. Arm A' not run.
+2.3 GB for the 13 variables), inits on the 3-hour grid only. Gate passed on the run without
+`tcc`: in 300 samples every hour up to the init is bitwise the stored one, every other channel
+unchanged. First look, full-year stores on `eval_mtg_new_val` scored by a script outside the
+pipeline (July and August, inits 00 and 12 UTC, 144 h): A' minus A in RMSE +0.02 to +0.04 K by
+day, below +0.01 K by night, at most +0.08 K (3.5 %) at the afternoon peak of day 6.
+**Decided 2026-12-01: A' is close enough, S7 and S8 go ahead.**
+The citable report is the campaign `conf/campaign/forecast_forcing.yaml` on
+`eval_mtg_new_val_jul_aug`: stage *compare* (part 2, the arms) in
+*results/campaigns/forecast_forcing/eval_mtg_new_val_jul_aug/*, and
+`deep_lst/preprocessing/forcing_degradation_report.py` (part 1, degraded against hourly inputs
+by UTC hour) in its *inputs/*. Part 1 degrades with a day of margin around the period and equals
+the source's series within 4.3e-8 training standard deviations at every hour.
 
 **S7. IFS extraction.** First the open audit points: units and accumulation per variable, the
 cost of reading one init, whether the catalog client installs in the environment. Then the
