@@ -184,7 +184,7 @@ overrides:
 | `modality` | a modality of the run |
 | `variables` | variables of that modality: inputs of the run that are read from a store on a time axis. Static variables, computed features and LST as the state of the model are refused. |
 | `mode` | `persist_init`: after the forecast start the variable keeps its last valid value at or before the start, searched within the lookback. `source`: after the forecast start the variable comes from a forcing source. |
-| `source` | with `mode: source`: the name of the forcing source. None is registered yet; the interface is described in `deep_lst/dataset/overrides.py`. |
+| `source` | with `mode: source`: the name of the forcing source. Registered: `era5_degraded`, the ERA5 and ERA5-Land inputs as a 3-hourly forecast would provide them, filled back to hourly (`deep_lst/dataset/forcing_sources.py`; inits at 00, 03, ... UTC only). The interface is described in `deep_lst/dataset/overrides.py`. |
 
 The history the model sees and the input of every forecast step are packed from the same
 variable, so an override changes both.

@@ -206,6 +206,15 @@ years before the test year.
 mode *source* for a series on valid time. Arm A' degrades every variable that arm B takes from
 IFS, the six ERA5-Land inputs included. Report: disaggregated against hourly ERA5 by hour of
 day, arm A against A'. **Stop: Marieke decides whether A' is close enough to continue.**
+State 2026-12-01: built on `mw/forcing-3hourly`, not merged. Functions in
+`deep_lst/preprocessing/forcing_disaggregation.py` (instantaneous variables linear between the
+stamps, `strd` and `tp` in equal thirds, `ssrd` by the sun's height); source `era5_degraded` in
+`deep_lst/dataset/forcing_sources.py`, built in memory per dataset (on `eval_mtg_new_val`: 22 s,
+2.3 GB for the 13 variables), inits on the 3-hour grid only; campaign
+`conf/campaign/forecast_forcing.yaml`, for now on `eval_mtg_new_val` (to become
+`eval_mtg_new_val_jul_aug` with S4). Gate passed on the run without `tcc`: in 300 samples every
+hour up to the init is bitwise the stored one, every other channel unchanged. Report part 1
+(degraded against hourly, July and August 2024): `.md/degraded_vs_hourly.py`. Arm A' not run.
 
 **S7. IFS extraction.** First the open audit points: units and accumulation per variable, the
 cost of reading one init, whether the catalog client installs in the environment. Then the
