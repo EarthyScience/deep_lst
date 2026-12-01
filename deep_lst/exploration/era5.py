@@ -1109,12 +1109,15 @@ def figure_amplitude_error(cubes, fig_dir):
 
 def figure_bias_timeseries(cubes, fig_dir):
     hourly, daily, monthly = cubes["hourly"], cubes["daily"], cubes["monthly"]
+    year = int(monthly.attrs["year"])
+    if not ((hourly["time"].dt.year == year).all() and (daily["day"].dt.year == year).all()):
+        raise ValueError("hourly and daily bias dates must match the saved monthly year")
+    month_starts = pd.date_range(f"{year}-01-01", periods=13, freq="MS")
     fig, (ax_bias, ax_count) = plt.subplots(
         2, 1, figsize=(14, 7), sharex=True, constrained_layout=True, gridspec_kw={"height_ratios": [3, 1]}
     )
     ax_bias.plot(hourly["time"], hourly["continent_bias"], color="#bbbbbb", lw=0.4, label="hourly")
     ax_bias.plot(daily["day"], daily["continent_bias_mean"], color="#2f5fb3", lw=1.2, label="daily")
-    month_starts = pd.to_datetime([f"{YEAR}-{month:02d}-01" for month in range(1, 13)] + [f"{YEAR + 1}-01-01"])
     ax_bias.stairs(
         monthly["continent_bias"].values, month_starts, color="#b3412f", lw=2, baseline=None, label="monthly"
     )
@@ -1131,7 +1134,7 @@ def figure_bias_timeseries(cubes, fig_dir):
     for ax in (ax_bias, ax_count):
         for side in ("top", "right"):
             ax.spines[side].set_visible(False)
-    fig.suptitle(f"ERA5-Land SKT minus SEVIRI LST over the African continent, {YEAR}", fontsize=13)
+    fig.suptitle(f"ERA5-Land SKT minus SEVIRI LST over the African continent, {year}", fontsize=13)
     path = fig_dir / "bias_timeseries.pdf"
     fig.savefig(path)
     plt.close(fig)
