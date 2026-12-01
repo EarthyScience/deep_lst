@@ -1,0 +1,21 @@
+# Forecast forcing on the reference MLP without total cloud cover. Arm A is the plain forecast
+# (hourly ERA5 and ERA5-Land after the init). Arm A' (era5_3hourly) takes the same inputs as a
+# 3-hourly forecast would provide them, filled back to hourly: every variable that the IFS arm
+# will take from IFS. Every variant has its own folder in the run,
+# results/analyses/<variant>/<eval>/, laid out like an eval folder.
+# Keys and stages: deep_lst/launch.py. Modes of an override: deep_lst/dataset/overrides.py.
+#   python -m deep_lst.launch forecast_forcing --dry-run
+stages: [infer, evaluate]
+runs: [v19_mlp_rollout_smoothl1_h24_full_notcc]
+evals: [eval_mtg_new_val]   # to become eval_mtg_new_val_jul_aug once S4 is merged
+variants:
+  era5_3hourly:   # arm A'
+    overrides:
+      - modality: era5
+        variables: [sp, u10, v10, ssrd, strd, tp, tcwv]
+        mode: source
+        source: era5_degraded
+      - modality: era5_land
+        variables: [stl1, stl2, swvl1, swvl2, t2m, d2m]
+        mode: source
+        source: era5_degraded

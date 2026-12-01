@@ -68,6 +68,11 @@ A source is made by its builder, registered under the name the config uses:
 The builder is called once per dataset, so once per split; what is expensive belongs into a
 cache of its own. SOURCE_BUILDERS maps the name to the builder, or to "<module>:<function>"
 to import it only when the source is used.
+
+Registered sources (deep_lst/dataset/forcing_sources.py):
+
+    era5_degraded   ERA5 and ERA5-Land as a 3-hourly forecast would provide them, filled
+                    back to hourly; inits on the 3-hour grid only
 """
 
 import importlib
@@ -78,7 +83,9 @@ import torch
 from deep_lst.dataset.preload import STATIC_LEAVES
 
 # name of a forcing source -> its builder, or "<module>:<function>" of the builder
-SOURCE_BUILDERS = {}
+SOURCE_BUILDERS = {
+    "era5_degraded": "deep_lst.dataset.forcing_sources:build_era5_degraded",
+}
 
 
 @dataclass
