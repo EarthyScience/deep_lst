@@ -184,3 +184,26 @@ def test_empty_fields_names_the_fields_without_values():
     values["tp"][1] = np.nan
     values["skt"][0, 0, 0] = np.nan  # one missing cell is not an empty field
     assert empty_fields(values) == ["tp 3h"]
+
+
+def test_speed_log_has_one_header_and_one_row_per_init(forecast_store, tmp_path):
+    script = load_preprocess_script()
+    first_init = np.datetime64(FIRST_INIT, "h")
+    assert script.shard_bytes(forecast_store, first_init) > 0  # c.<time_idx>.0.0.0 of the fixture
+    values = np.zeros((script.LEAD_HOURS.size, 2, 3), dtype=np.dtype([("t2m", "<f4"), ("tp", "<f4")]))
+    read_seconds = {"t2m": 10.0, "tp": 30.0}
+    log_path = tmp_path / "speed.csv"
+    for init in (first_init, first_init + 12):
+        row = script.speed_row(init, 3, "written", values, read_seconds, 1, 2.0, 4_000_000)
+        script.append_speed_row(log_path, row)
+
+    lines = log_path.read_text().splitlines()
+    assert len(lines) == 3
+    header = lines[0].split(",")
+    first_row = dict(zip(header, lines[1].split(",")))
+    assert first_row["time_idx"] == str(FIRST_INIT)
+    assert first_row["n_fields"] == str(2 * script.LEAD_HOURS.size)
+    assert first_row["read_s"] == "40.0"
+    assert first_row["fields_per_s"] == str(round(2 * script.LEAD_HOURS.size / 40.0, 2))
+    assert first_row["write_mb_per_s"] == "2.0"
+    assert first_row["read_s_tp"] == "30.0"

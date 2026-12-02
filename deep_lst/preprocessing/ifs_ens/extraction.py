@@ -80,11 +80,16 @@ def read_variable(source, source_name, init):
 
 
 def read_variable_with_retry(source, source_name, init):
-    """read_variable, repeated after a wait when the read fails (the bucket throttles requests)."""
+    """read_variable, repeated after a wait when the read fails (the bucket throttles requests).
+
+    Returns:
+        values: As from read_variable.
+        n_failed: Number of failed reads before the one that succeeded.
+    """
     wait_seconds = FIRST_WAIT_SECONDS
     for attempt in range(1, N_ATTEMPTS + 1):
         try:
-            return read_variable(source, source_name, init)
+            return read_variable(source, source_name, init), attempt - 1
         except Exception as error:
             if attempt == N_ATTEMPTS:
                 raise
@@ -97,14 +102,21 @@ def init_values(source, init):
     """Store values of one initialisation.
 
     Returns:
-        Struct array (STORE_DTYPE) of shape (n_leads, n_lat, n_lon).
+        values: Struct array (STORE_DTYPE) of shape (n_leads, n_lat, n_lon).
+        read_seconds: {variable: seconds to read all its leads, waits after failed reads included}.
+        n_failed: Number of failed reads over all variables.
     """
     n_lat = source["latitude"].size
     n_lon = source["longitude"].size
     values = np.empty((LEAD_HOURS.size, n_lat, n_lon), dtype=STORE_DTYPE)
+    read_seconds = {}
+    n_failed = 0
     for name, source_name in VARIABLES.items():
-        values[name] = read_variable_with_retry(source, source_name, init)
-    return values
+        start_time = time.perf_counter()
+        values[name], n_failed_variable = read_variable_with_retry(source, source_name, init)
+        read_seconds[name] = time.perf_counter() - start_time
+        n_failed = n_failed + n_failed_variable
+    return values, read_seconds, n_failed
 
 
 def empty_fields(values):
