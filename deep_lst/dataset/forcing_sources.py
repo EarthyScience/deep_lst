@@ -244,6 +244,30 @@ def read_forecasts(reader, store_rows, inits):
     return np.stack(per_init, axis=1)
 
 
+def forecast_hours(lead_values, variable, inits, cell_lonlat):
+    """The forecasts of one variable as hourly forcing in the units of the stores.
+
+    Args:
+        lead_values: Values at the leads, in the units of the IFS store. (n_cells, n_inits, n_leads)
+        variable: Name of the variable.
+        inits: T1H index of every init. (n_inits,)
+        cell_lonlat: Lon, lat of the cells, for the sun's height. (n_cells, 2)
+
+    Returns:
+        float32 (n_cells, n_inits, n_hours), the hours init + 1 ... init + last lead.
+    """
+    n_cells, n_inits, n_leads = lead_values.shape
+    n_hours = STEP_HOURS * (n_leads - 1)
+    physical = np.empty((n_cells, n_inits, n_hours), dtype=np.float32)
+    for init_number, init_hour in enumerate(inits):
+        weights = None
+        if variable in SOLAR_WEIGHTED:
+            weights = shortwave_weights(cell_lonlat[:, 1], cell_lonlat[:, 0], int(init_hour), n_hours + 1)
+        hourly = hourly_forcing(lead_values[:, init_number], variable, int(init_hour), weights)
+        physical[:, init_number] = hourly[:, 1:]  # float32, as the store values the preload normalises
+    return physical
+
+
 def forecast_modality(modality, variables, shared, normalizer, forecasts, store_variables, inits):
     """{variable: tensor (n_cells, n_inits, n_hours)} of one modality, in normalised units.
 
@@ -252,20 +276,12 @@ def forecast_modality(modality, variables, shared, normalizer, forecasts, store_
             n_inits, n_leads, n_store_variables)
     """
     cell_lonlat = shared["cell_lonlat"][modality]
-    n_cells, n_inits, n_leads, _ = forecasts.shape
-    n_hours = STEP_HOURS * (n_leads - 1)  # init + 1 ... init + last lead
     series = {}
     for variable in variables:
         lead_values = forecasts[..., store_variables.index(variable)]
+        physical = forecast_hours(lead_values, variable, inits, cell_lonlat)
         position = normalizer.variables.index(variable)
-        normalised = np.empty((n_cells, n_inits, n_hours), dtype=np.float32)
-        for init_number, init_hour in enumerate(inits):
-            weights = None
-            if variable in SOLAR_WEIGHTED:
-                weights = shortwave_weights(cell_lonlat[:, 1], cell_lonlat[:, 0], int(init_hour), n_hours + 1)
-            hourly = hourly_forcing(lead_values[:, init_number], variable, int(init_hour), weights)
-            physical = hourly[:, 1:].astype(np.float32)  # as the preload, which normalises float32 values
-            normalised[:, init_number] = (physical - normalizer.mean[position]) / normalizer.std[position]
+        normalised = (physical - normalizer.mean[position]) / normalizer.std[position]
         series[variable] = torch.from_numpy(normalised)
     return series
 

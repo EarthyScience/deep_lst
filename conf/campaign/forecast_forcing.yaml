@@ -6,8 +6,8 @@
 # Every variant has its own folder in the run,
 # results/analyses/<variant>/<eval>/, laid out like an eval folder. The comparison of the arms,
 # every arm on the samples of arm A, is in results/campaigns/forecast_forcing/<eval>/; the inputs
-# of arm A' against the hourly ones in its inputs/ (deep_lst/preprocessing/
-# forcing_degradation_report.py).
+# of arms A' and B against the hourly ones in its inputs/, B also with the jump at the init
+# (deep_lst/preprocessing/forcing_degradation_report.py --variant <variant>).
 # Keys and stages: deep_lst/launch.py. Modes of an override: deep_lst/dataset/overrides.py.
 #   python -m deep_lst.launch forecast_forcing --dry-run
 stages: [infer, evaluate, compare]

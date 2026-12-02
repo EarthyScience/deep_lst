@@ -108,8 +108,8 @@ campaign's folder.
 | Climatological or masked init state (C1) | variant | campaign `review_future_inputs` | S5 |
 | Forcing replaced by its climatology (reviewer 2, point 2b) | variant | campaign `review_future_inputs` | S5 |
 | 3-hourly forcing, arms A and A' (A1) | variant | campaign *forecast_forcing*, on the run without `tcc` | S6 |
-| IFS forcing, arm B, and its baselines (A3, A4) | variant | campaign *forecast_forcing* | S8 |
-| Fine-tuning on IFS, arms C, D, E | finetune | three files | S9 |
+| IFS forcing, arm B, without the ERA5-Land skin temperature (A4) | variant | campaign *forecast_forcing* | S8 |
+| Fine-tuning on IFS forcing at short leads, 24 h (A3), arms C, D, E | finetune | three files | S9 |
 | Distance to training sites, validity map, counts by lead (E1, F1, F2) | evaluation | none | S10 |
 | Three regions left out (E2) | train | MLP on a new spatial selection | S11 |
 | Rain over Africa, ASCAT, smallest input set (X2, X3, X4) | train | after resubmission | S12 |
@@ -319,8 +319,13 @@ built in 22 s (0.46 GB); every ERA5 cell is its IFS cell, every ERA5-Land cell l
 0.1° of its cell's centre; in 300 random (cell, init) per modality the source equals an
 independent read of the store at the leads (instantaneous bitwise, 3-hour sums of accumulated
 variables to 1e-4); in 300 samples the lookback and the init are bitwise as stored and every
-other channel is unchanged. Open: the tables of covariate shift and of the jump at the init,
-and baseline A3, the IFS skin temperature as a reference forecast.
+other channel is unchanged. The tables of covariate shift and of the jump at the init:
+`deep_lst/preprocessing/forcing_degradation_report.py --variant ifs_control` (the same command
+as for arm A'; it finds the source in the variant) writes `inputs/ifs_control.csv` (forecast
+minus stored by variable, lead day and UTC hour) and `inputs/ifs_control_init_jump.csv` (IFS
+lead 0 minus the stored init; the step to hour +1 in arm A and in arm B), from the forecast as
+the source builds it. No IFS skin temperature baseline: A3 is the fine-tuning on IFS forcing at
+short leads (S9).
 
 **S9. Fine-tuning.** A launcher stage for `deep_lst/finetune.py`: an experiment file that names
 its source run, a mandatory tag, a seed. Temporal index files for the fine-tuning and the
