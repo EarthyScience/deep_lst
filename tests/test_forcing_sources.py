@@ -1,4 +1,4 @@
-"""The forcing sources era5_degraded and climatology (deep_lst/dataset/forcing_sources.py).
+"""The forcing sources era5_degraded, ifs_control and climatology (deep_lst/dataset/forcing_sources.py).
 
 Covered:
   - instantaneous variables: the values at the stamps after the init are the stored ones,
@@ -9,6 +9,11 @@ Covered:
     bit for bit, and only the hours after the init come from the source
   - an init off the 3-hour grid, hours past the preload axis and a variable that was not
     built raise LookupError; a variable the source cannot degrade is refused at build time
+  - ifs_control (synthetic IFS store): the inits are those of the split; at the leads the
+    values are the store values in the units of the stores, normalised; the 0.1° ERA5-Land
+    cell reads the 0.25° cell it lies in; precipitation keeps its 3-hour totals in metres;
+    up to the init the sample is the plain one; a missing init, a horizon past 144 h and an
+    init that was not built are refused
   - climatology: built from the years before the year of the first init only (from start_time
     or the temporal index file), per (day of year, UTC hour) the mean of the ±7-day window,
     circular over the year end, normalised with the statistics of the run; window() returns
@@ -21,9 +26,15 @@ import pytest
 import torch
 
 from deep_lst.dataset.dataset import STORE_EPOCH_OFFSET, MultimodalDataset
-from deep_lst.dataset.forcing_sources import PRELOAD_FIRST_HOUR, build_climatology, build_era5_degraded
+from deep_lst.dataset.forcing_sources import (
+    PRELOAD_FIRST_HOUR,
+    build_climatology,
+    build_era5_degraded,
+    build_ifs_control,
+)
 from deep_lst.dataset.overrides import build_overrides
 from deep_lst.preprocessing.forcing_disaggregation import shortwave_weights
+from deep_lst.stores import T1H
 from deep_lst.utils.io import ExperimentPaths
 from deep_lst.utils.statistics import write_statistics
 
@@ -380,3 +391,178 @@ def test_what_the_climatology_cannot_serve_is_refused(clim_paths, overrides, sta
 
     with pytest.raises(ValueError, match=message):
         build_climatology(shared, clim_paths, clim_view(overrides, start_time=start_time, transform=transform))
+
+
+# ── ifs_control ───────────────────────────────────────────────────────────────
+
+IFS_LEADS = np.arange(0, 145, 3)
+IFS_FIELDS = ["sp", "tp", "ssrd", "t2m"]
+IFS_LAT = 14.0 - 0.25 * np.arange(137)  # 14 N to 20 S
+IFS_LON = 0.25 * np.arange(101)  # 0 to 25 E
+IFS_INITS = [6, 30, 54, 78]  # hours on the preload axis: 06 UTC of the first four days
+LAND_LONLAT = CELL_LONLAT + np.array([0.1, -0.1])  # 0.1° cells, inside the 0.25° cells of CELL_LONLAT
+LAND_STATISTICS = {"t2m": (295.0, 8.0)}
+
+
+def ifs_values(n_inits):
+    """Forecast values of a synthetic IFS store, (n_inits, n_leads, n_lat, n_lon), in its units."""
+    dtype = np.dtype([(field, "<f4") for field in IFS_FIELDS])
+    shape = (n_inits, IFS_LEADS.size, IFS_LAT.size, IFS_LON.size)
+    values = np.zeros(shape, dtype=dtype)
+    lead_number = np.arange(IFS_LEADS.size)[None, :, None, None]
+    init_number = np.arange(n_inits)[:, None, None, None]
+    cell_number = np.arange(IFS_LAT.size * IFS_LON.size).reshape(IFS_LAT.size, IFS_LON.size)[None, None]
+    values["sp"] = 95000.0 + 100.0 * init_number + 10.0 * lead_number + cell_number % 7
+    values["tp"] = 0.4 * lead_number + 0.1 * init_number * lead_number  # mm since the init
+    values["ssrd"] = 1.0e6 * lead_number  # J m-2 since the init
+    values["t2m"] = 25.0 + 0.1 * lead_number - init_number + 0.001 * (cell_number % 100)
+    return values
+
+
+@pytest.fixture
+def ifs_paths(tmp_path):
+    from deep_lst.stores import writer
+
+    paths = ExperimentPaths(assets_root=tmp_path, product_root=tmp_path)
+    era5_group = {
+        "variables": ERA5_VARIABLES,
+        "mean": [STATISTICS[variable][0] for variable in ERA5_VARIABLES],
+        "std": [STATISTICS[variable][1] for variable in ERA5_VARIABLES],
+    }
+    land_group = {
+        "variables": ["t2m"],
+        "mean": [LAND_STATISTICS["t2m"][0]],
+        "std": [LAND_STATISTICS["t2m"][1]],
+    }
+    for modality, group in (("era5", era5_group), ("era5_land", land_group)):
+        group["min"] = group["mean"]
+        group["max"] = group["mean"]
+        stats_zarr = paths.stats_zarr_path(modality, STATS_TAG)
+        stats_zarr.parent.mkdir(parents=True, exist_ok=True)
+        write_statistics(stats_zarr, {"data": group})
+
+    inits = PRELOAD_FIRST_HOUR + np.array(IFS_INITS)
+    values = ifs_values(len(IFS_INITS))
+    fill_value = (np.nan,) * len(IFS_FIELDS)
+    store = paths.product_store_path("ifs_ens_control_2024")
+    chunk_cells = (IFS_LAT.size, IFS_LON.size)
+    writer.write_product_store(
+        store,
+        "ifs_ens_control_2024",
+        T1H,
+        IFS_LAT,
+        IFS_LON,
+        1,
+        chunk_cells,
+        inits,
+        values,
+        fill_value,
+        "synthetic",
+        lead_hours=IFS_LEADS,
+    )
+    return paths
+
+
+def ifs_shared():
+    shared = make_shared()
+    land_t2m = np.full((2, N_HOURS, 1), 300.0, dtype=np.float32)
+    shared["columns"]["era5_land"] = {"data": torch.from_numpy((land_t2m - 295.0) / 8.0)}
+    shared["inverse"]["era5_land"] = np.array([0, 1])
+    shared["var_names"]["era5_land"] = {"data": ["t2m"]}
+    shared["cell_lonlat"]["era5_land"] = LAND_LONLAT
+    return shared
+
+
+def ifs_entries():
+    return [
+        {"modality": "era5", "variables": list(ERA5_VARIABLES), "mode": "source", "source": "ifs_control"},
+        {"modality": "era5_land", "variables": ["t2m"], "mode": "source", "source": "ifs_control"},
+    ]
+
+
+def ifs_view(overrides, end_time="2016-01-05T00"):
+    window = {"lookback": LOOKBACK, "horizon": HORIZON, "transform": None}
+    return {
+        "stats_spatial": STATS_TAG,
+        "overrides": overrides,
+        "start_time": "2016-01-01T00",
+        "end_time": end_time,
+        "temporal": None,
+        "init_hours": [6],
+        "era5": dict(window),
+        "era5_land": dict(window),
+        "seviri": dict(window),
+    }
+
+
+def store_cell(lon, lat):
+    """lat and lon index of the IFS cell nearest to a point."""
+    return int(np.rint((IFS_LAT[0] - lat) / 0.25)), int(np.rint((lon - IFS_LON[0]) / 0.25))
+
+
+def test_ifs_inits_are_those_of_the_split_and_the_stamps_are_the_store_values(ifs_paths):
+    source = build_ifs_control(ifs_shared(), ifs_paths, ifs_view(ifs_entries()))
+    assert sorted(source.init_positions) == [PRELOAD_FIRST_HOUR + hour for hour in IFS_INITS]
+    values = ifs_values(len(IFS_INITS))
+
+    init_number = 2
+    init_hour = PRELOAD_FIRST_HOUR + IFS_INITS[init_number]
+    for row in (0, 1):
+        lat_index, lon_index = store_cell(*CELL_LONLAT[row])
+        window = source.window("era5", "sp", row, init_hour, 144)
+        stored = values["sp"][init_number, :, lat_index, lon_index]
+        expected = (stored[1:] - np.float32(95000.0)) / np.float32(5000.0)
+        assert_identical(window[2::3], torch.from_numpy(expected))  # hours 3, 6, ... are the leads
+
+        # the 0.1° ERA5-Land cell reads the 0.25° cell it lies in, in Kelvin
+        land_lat_index, land_lon_index = store_cell(*LAND_LONLAT[row])
+        assert (land_lat_index, land_lon_index) == (lat_index, lon_index)
+        land_window = source.window("era5_land", "t2m", row, init_hour, 144)
+        stored_t2m = values["t2m"][init_number, :, lat_index, lon_index].astype(np.float64)
+        kelvin = (stored_t2m[1:] + 273.15).astype(np.float32)
+        expected_t2m = (kelvin - np.float32(295.0)) / np.float32(8.0)
+        assert_identical(land_window[2::3], torch.from_numpy(expected_t2m))
+
+
+def test_ifs_precipitation_keeps_the_3_hour_totals_in_metres(ifs_paths):
+    source = build_ifs_control(ifs_shared(), ifs_paths, ifs_view(ifs_entries()))
+    values = ifs_values(len(IFS_INITS))
+    init_number = 1
+    init_hour = PRELOAD_FIRST_HOUR + IFS_INITS[init_number]
+    lat_index, lon_index = store_cell(*CELL_LONLAT[0])
+
+    hourly = denormalise(source.window("era5", "tp", 0, init_hour, 144).numpy(), "tp")
+    run_totals = values["tp"][init_number, :, lat_index, lon_index].astype(np.float64)
+    expected = np.diff(run_totals) / 1000.0
+    np.testing.assert_allclose(hourly.reshape(48, 3).sum(axis=1), expected, rtol=1e-5, atol=1e-9)
+
+
+def test_ifs_up_to_the_init_the_sample_is_the_plain_one(ifs_paths):
+    shared = make_shared()  # ERA5 and SEVIRI, as make_dataset expects
+    overrides = ifs_entries()[:1]
+    view_dict = ifs_view(overrides)
+    plain = make_dataset(shared)
+    forced = make_dataset(shared, build_overrides(overrides, shared, ifs_paths, view_dict))
+    source = build_ifs_control(shared, ifs_paths, view_dict)
+
+    for index, (init_hour, row) in enumerate([(30, 0), (30, 1), (54, 0), (54, 1)]):
+        plain_sample = plain[index]
+        forced_sample = forced[index]
+        for variable in ERA5_VARIABLES:
+            changed = forced_sample["era5", variable].flatten()
+            stored = plain_sample["era5", variable].flatten()
+            assert_identical(changed[: LOOKBACK + 1], stored[: LOOKBACK + 1])
+            expected = source.window("era5", variable, row, PRELOAD_FIRST_HOUR + init_hour, HORIZON)
+            assert_identical(changed[LOOKBACK + 1 :], expected)
+        assert_identical(forced_sample["seviri", "LST"], plain_sample["seviri", "LST"])
+
+
+def test_ifs_missing_inits_long_horizons_and_unbuilt_inits_are_refused(ifs_paths):
+    with pytest.raises(ValueError, match="1 of 5 inits of the split have no forecast"):
+        build_ifs_control(ifs_shared(), ifs_paths, ifs_view(ifs_entries(), end_time="2016-01-06T00"))
+
+    source = build_ifs_control(ifs_shared(), ifs_paths, ifs_view(ifs_entries()))
+    with pytest.raises(LookupError, match="the forecast reaches 144"):
+        source.window("era5", "sp", 0, PRELOAD_FIRST_HOUR + 30, 145)
+    with pytest.raises(LookupError, match="no forecast of this init"):
+        source.window("era5", "sp", 0, PRELOAD_FIRST_HOUR + 33, HORIZON)

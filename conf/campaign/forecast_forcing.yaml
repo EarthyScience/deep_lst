@@ -1,7 +1,9 @@
 # Forecast forcing on the reference MLP without total cloud cover. Arm A is the plain forecast
 # (hourly ERA5 and ERA5-Land after the init). Arm A' (era5_3hourly) takes the same inputs as a
 # 3-hourly forecast would provide them, filled back to hourly: every variable that the IFS arm
-# will take from IFS. Every variant has its own folder in the run,
+# takes from IFS. Arm B (ifs_control) takes these inputs from the IFS control forecast started
+# at the init (ifs_ens_control_2024.zarr), 0.25° also for the ERA5-Land inputs.
+# Every variant has its own folder in the run,
 # results/analyses/<variant>/<eval>/, laid out like an eval folder. The comparison of the arms,
 # every arm on the samples of arm A, is in results/campaigns/forecast_forcing/<eval>/; the inputs
 # of arm A' against the hourly ones in its inputs/ (deep_lst/preprocessing/
@@ -23,6 +25,16 @@ variants:
         variables: [stl1, stl2, swvl1, swvl2, t2m, d2m]
         mode: source
         source: era5_degraded
+  ifs_control:    # arm B
+    overrides:
+      - modality: era5
+        variables: [sp, u10, v10, ssrd, strd, tp, tcwv]
+        mode: source
+        source: ifs_control
+      - modality: era5_land
+        variables: [stl1, stl2, swvl1, swvl2, t2m, d2m]
+        mode: source
+        source: ifs_control
 compare:
   reference: v19_mlp_rollout_smoothl1_h24_full_notcc   # arm A
   metrics: [rmse, bias, acc]

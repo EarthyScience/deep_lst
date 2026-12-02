@@ -306,6 +306,21 @@ second together, no failed read; the speed of every init is logged in
 tables of covariate shift and of the jump at init; the run and its report by lead day and by
 init hour. The land state comes from IFS: its 0.25 degree cells replace the 0.1 degree cells of
 ERA5-Land, so the product shift of these six inputs includes a change of resolution.
+State 2026-12-02, arm B built (branch `mw/ifs-forcing`, not merged). Decided: an ERA5-Land
+cell takes the nearest IFS cell; the hours +1 and +2 are interpolated from IFS lead 0, the
+forecast's own initial state; negative 3-hour differences of the run totals (GRIB rounding:
+1 % of the `ssrd` steps, at most 4096 J m-2; 0.4 % of `tp`, at most 0.008 mm) are set to 0.
+Conversion in `deep_lst/preprocessing/ifs_ens/forcing.py` (°C to K, mm to m, run totals to
+3-hour totals, then the S6 disaggregation); source `ifs_control` in
+`deep_lst/dataset/forcing_sources.py`, built per dataset for the inits of the split only, every
+one of which must be in the store; variant `ifs_control` in `conf/campaign/forecast_forcing.yaml`.
+Gate passed on `eval_mtg_new_val_jul_aug` and the run without `tcc`: 124 inits at 590 IFS cells
+built in 22 s (0.46 GB); every ERA5 cell is its IFS cell, every ERA5-Land cell lies within
+0.1° of its cell's centre; in 300 random (cell, init) per modality the source equals an
+independent read of the store at the leads (instantaneous bitwise, 3-hour sums of accumulated
+variables to 1e-4); in 300 samples the lookback and the init are bitwise as stored and every
+other channel is unchanged. Open: the tables of covariate shift and of the jump at the init,
+and baseline A3, the IFS skin temperature as a reference forecast.
 
 **S9. Fine-tuning.** A launcher stage for `deep_lst/finetune.py`: an experiment file that names
 its source run, a mandatory tag, a seed. Temporal index files for the fine-tuning and the

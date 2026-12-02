@@ -98,6 +98,9 @@ Registered sources (deep_lst/dataset/forcing_sources.py):
                     it through its second method values(modality, variable, row, first_hour,
                     n_hours), which also returns the hours up to the init time, NaN where the
                     climatology has no value.
+    ifs_control     the IFS control forecast started at the init, in the units of the stores,
+                    filled back to hourly; inits of the store only (00 and 12 UTC, 2024-04-01
+                    to 2024-12-31), leads to 144 h; every init of the split must be in the store
 """
 
 import importlib
@@ -111,6 +114,7 @@ from deep_lst.dataset.preload import STATIC_LEAVES
 SOURCE_BUILDERS = {
     "era5_degraded": "deep_lst.dataset.forcing_sources:build_era5_degraded",
     "climatology": "deep_lst.dataset.forcing_sources:build_climatology",
+    "ifs_control": "deep_lst.dataset.forcing_sources:build_ifs_control",
 }
 CLIMATOLOGY = "climatology"  # the source the state modes read
 STATE_MODES = ("climatology", "mask")
