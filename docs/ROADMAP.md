@@ -284,6 +284,23 @@ the source's series within 4.3e-8 training standard deviations at every hour.
 cost of reading one init, whether the catalog client installs in the environment. Then the
 reader and the extraction: one init per task, resumable, with retries. The raw store is kept as
 the catalog returns it, under `product_root`. The bulk download starts after the stop of S6.
+State 2026-12-02: done. The store `ifs_ens_control_2024.zarr` in `product_root` holds the
+control member (member 0) of all 550 inits from 2024-04-01T00 to 2024-12-31T12, leads 0 to
+144 h every 3 h, 14 variables: the 13 forcing inputs without `tcc` and `skt`. It has the
+layout of the forecast stores of the WeatherGenerator group: `data[time_idx, step, lat, lon]`
+with `time_idx` the init and `step` the lead in hours, on the grid of `era5_product.zarr`
+(484 GB, one shard file per init). Values as the catalog returns them: °C, and radiation and
+precipitation accumulated from the init. Code: `deep_lst/stores/forecast_cube.py`
+(`ForecastCubeReader`), `deep_lst/stores/ifs_ens.py` (`IfsEnsControlReader`), the writer split
+into `create_product_store` and `write_indices` (old stores byte-identical),
+`deep_lst/preprocessing/ifs_ens/extraction.py` and `scripts/preprocessing/preprocess_ifs_ens.py`
+(steps `setup`, `inits`, `indices`, `check`). Gates passed: the layout equals
+`era5_product.zarr` with the step dimension added; 550 of 550 inits written, none with an empty
+field; in 4 inits 33,600 random values (200 cells, 14 variables, 3 leads each), read with
+the reader, equal a direct read of the catalog in float32. Extraction: 6 h 20 min with up to 12 Slurm tasks, about 16 fields per
+second together, no failed read; the speed of every init is logged in
+`scripts/out/ifs_ens_speed_<job>_<task>.csv`. Details, units and the speed table in
+`README_ifs_ens_control_2024.md` next to the store.
 
 **S8. IFS forcing, arm B.** De-accumulation, units, the forecast source by init and lead; the
 tables of covariate shift and of the jump at init; the run and its report by lead day and by

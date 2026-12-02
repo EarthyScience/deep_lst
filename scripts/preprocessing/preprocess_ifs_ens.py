@@ -17,11 +17,14 @@ The work is split into four calls:
               Skipped when the store exists; the comparison is repeated.
   inits    2. Read and write the initialisations of one array task: from --first to --last, every
               n_tasks-th one from position --task. A finished initialisation leaves a file in
-              the marker folder and is skipped by a later call.
+              the marker folder and is skipped by a later call. Every initialisation adds a row
+              to the speed log of the task, scripts/out/ifs_ens_speed_<job>_<task>.csv: read time
+              per variable, fields and MB per second, failed reads, write time and shard size.
   indices  3. Register the written initialisations in _indices and list what is missing.
               Run once after all array tasks; repeating it is harmless.
   check    4. Compare random cells of random written initialisations, read with
-              IfsEnsControlReader, with a direct read of the source.
+              IfsEnsControlReader, with a direct read of the source; prints the time the reader
+              needs for these cells.
 
 The marker folder is not in the store folder: work_5 has almost no inodes left.
 
@@ -32,7 +35,10 @@ The marker folder is not in the store folder: work_5 has almost no inodes left.
 """
 
 import argparse
+import csv
 import json
+import os
+import socket
 import time
 from pathlib import Path
 
@@ -59,7 +65,8 @@ from deep_lst.stores.time_axis import T1H
 from deep_lst.stores.writer import create_product_store, write_indices
 
 PRODUCT_ROOT = Path("/Net/Groups/BGI/work_5/scratch/WeatherGenerator/data/deep_lst")
-MARKER_DIR = Path("/Net/Groups/BGI/people/mwessel/deep_lst/scripts/out/ifs_ens_control_2024_inits")
+LOG_DIR = Path("/Net/Groups/BGI/people/mwessel/deep_lst/scripts/out")
+MARKER_DIR = LOG_DIR / "ifs_ens_control_2024_inits"
 MODALITY_ID = "ifs_ens_control_2024"
 REFERENCE_STORE_NAME = "era5_product.zarr"
 FIRST_INIT = "2024-04-01T00"  # the first initialisation of the source
@@ -79,6 +86,7 @@ def parse_arguments():
     parser.add_argument("--n_inits", type=int, default=3, help="initialisations to compare (step check)")
     parser.add_argument("--product_root", type=Path, default=PRODUCT_ROOT, help="folder of the stores")
     parser.add_argument("--marker_dir", type=Path, default=MARKER_DIR, help="folder of the marker files")
+    parser.add_argument("--log_dir", type=Path, default=LOG_DIR, help="folder of the speed logs (step inits)")
     return parser.parse_args()
 
 
@@ -243,13 +251,69 @@ def marker_path(marker_dir, init):
     return marker_dir / f"{time_index(init)}.json"
 
 
-def step_inits(store_path, marker_dir, first, last, task, n_tasks):
+def speed_log_path(log_dir, task):
+    """Speed log of one array task; each task writes its own file, so no two tasks append to one."""
+    job = os.environ.get("SLURM_ARRAY_JOB_ID", "local")
+    return log_dir / f"ifs_ens_speed_{job}_{task}.csv"
+
+
+def shard_bytes(store_path, init):
+    """Size on disk of the shard file of one initialisation."""
+    shard_files = (store_path / "data").glob(f"c.{time_index(init)}.*")
+    return sum(path.stat().st_size for path in shard_files)
+
+
+def append_speed_row(log_path, row):
+    """Append one row to the speed log; the header is written with the first row."""
+    is_new = not log_path.exists()
+    with open(log_path, "a", newline="") as handle:
+        log_writer = csv.DictWriter(handle, fieldnames=list(row))
+        if is_new:
+            log_writer.writeheader()
+        log_writer.writerow(row)
+
+
+def speed_row(init, task, status, values, read_seconds, n_failed, write_seconds, written_bytes):
+    """Speed of reading and writing one initialisation, as one row of the speed log.
+
+    values_mb is the size of the values as float32: what one initialisation holds, not the bytes
+    sent over the network (the source sends compressed GRIB messages).
+    """
+    total_read_seconds = sum(read_seconds.values())
+    n_fields = len(read_seconds) * LEAD_HOURS.size
+    values_mb = values.nbytes / 1e6
+    shard_mb = written_bytes / 1e6
+    row = {
+        "init": str(init),
+        "time_idx": time_index(init),
+        "status": status,
+        "host": socket.gethostname().split(".")[0],
+        "task": task,
+        "finished_utc": pd.Timestamp.now(tz="UTC").strftime("%Y-%m-%dT%H:%M:%S"),
+        "n_fields": n_fields,
+        "values_mb": round(values_mb, 1),
+        "read_s": round(total_read_seconds, 1),
+        "fields_per_s": round(n_fields / total_read_seconds, 2),
+        "read_mb_per_s": round(values_mb / total_read_seconds, 1),
+        "n_failed_reads": n_failed,
+        "write_s": round(write_seconds, 1),
+        "shard_mb": round(shard_mb, 1),
+        "write_mb_per_s": round(shard_mb / write_seconds, 1) if write_seconds > 0 else "",
+    }
+    for name, seconds in read_seconds.items():
+        row[f"read_s_{name}"] = round(seconds, 1)
+    return row
+
+
+def step_inits(store_path, marker_dir, log_dir, first, last, task, n_tasks):
     marker_dir.mkdir(parents=True, exist_ok=True)
+    log_path = speed_log_path(log_dir, task)
     zarr.config.set({"async.concurrency": READ_CONCURRENCY})
     data = zarr.open_array(store_path / "data", mode="r+")
     source = open_source()
     inits = init_times(first, last)[task::n_tasks]
     print(f"step 2: task {task} of {n_tasks}: {inits.size} initialisations from {first} to {last}", flush=True)
+    print(f"step 2: speed log {log_path}", flush=True)
 
     for init in inits:
         marker = marker_path(marker_dir, init)
@@ -257,25 +321,28 @@ def step_inits(store_path, marker_dir, first, last, task, n_tasks):
             print(f"step 2: {init} has a marker, skipped", flush=True)
             continue
 
-        start_time = time.perf_counter()
-        values = init_values(source, str(init))
-        read_seconds = time.perf_counter() - start_time
+        values, read_seconds, n_failed = init_values(source, str(init))
 
         empty = empty_fields(values)
         write_seconds = 0.0
+        written_bytes = 0
         if empty:
             status = "missing_fields"
         else:
             start_time = time.perf_counter()
             data[time_index(init)] = values
             write_seconds = time.perf_counter() - start_time
+            written_bytes = shard_bytes(store_path, init)
             status = "written"
 
         record = {"init": str(init), "time_idx": time_index(init), "status": status, "empty_fields": empty}
         with open(marker, "w") as handle:
             json.dump(record, handle)
+        row = speed_row(init, task, status, values, read_seconds, n_failed, write_seconds, written_bytes)
+        append_speed_row(log_path, row)
         print(
-            f"step 2: {init} {status}, read in {read_seconds:.0f} s, written in {write_seconds:.0f} s"
+            f"step 2: {init} {status}, read in {row['read_s']:.0f} s ({row['fields_per_s']} fields/s, "
+            f"{n_failed} failed reads), written in {write_seconds:.0f} s"
             + (f", empty: {', '.join(empty)}" if empty else ""),
             flush=True,
         )
@@ -323,9 +390,14 @@ def step_check(store_path, n_inits):
     n_compared = 0
     for init_index in chosen_inits:
         init = np.datetime64(int(init_index), "h")
+        start_time = time.perf_counter()
         stored = reader.get_data_multi([(row, init_index) for row in rows])  # (cells, leads, variables)
+        read_back_seconds = time.perf_counter() - start_time
+        print(
+            f"step 4: {init}: {rows.size} cells x all leads and variables read from the store in {read_back_seconds:.1f} s"
+        )
         for channel, name in enumerate(reader.variables):
-            direct = read_variable_with_retry(source, VARIABLES[name], str(init))  # (leads, lat, lon)
+            direct, _ = read_variable_with_retry(source, VARIABLES[name], str(init))  # (leads, lat, lon)
             for position in lead_positions:
                 expected = direct[position][lat_index, lon_index].astype(np.float32)
                 got = stored[:, position, channel]
@@ -347,7 +419,7 @@ def main():
     if args.step == "setup":
         step_setup(store_path, reference_path)
     elif args.step == "inits":
-        step_inits(store_path, args.marker_dir, args.first, args.last, args.task, args.n_tasks)
+        step_inits(store_path, args.marker_dir, args.log_dir, args.first, args.last, args.task, args.n_tasks)
     elif args.step == "indices":
         step_indices(store_path, args.marker_dir)
     elif args.step == "check":
