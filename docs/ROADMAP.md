@@ -108,8 +108,8 @@ campaign's folder.
 | Climatological or masked init state (C1) | variant | campaign `review_future_inputs` | S5 |
 | Forcing replaced by its climatology (reviewer 2, point 2b) | variant | campaign `review_future_inputs` | S5 |
 | 3-hourly forcing, arms A and A' (A1) | variant | campaign *forecast_forcing*, on the run without `tcc` | S6 |
-| IFS forcing, arm B, without the ERA5-Land skin temperature (A4) | variant | campaign *forecast_forcing* | S8 |
-| Fine-tuning on IFS forcing at short leads, 24 h (A3), arms C, D, E | finetune | three files | S9 |
+| IFS forcing, arm B (A3), and its baselines without the ERA5-Land skin temperature (A4) | variant | campaign *forecast_forcing* | S8 |
+| Fine-tuning on IFS forcing, arms C, D and the controls E, E-long | finetune | four files, scored in campaign *forecast_forcing* | S9 |
 | Distance to training sites, validity map, counts by lead (E1, F1, F2) | evaluation | none | S10 |
 | Three regions left out (E2) | train | MLP on a new spatial selection | S11 |
 | Rain over Africa, ASCAT, smallest input set (X2, X3, X4) | train | after resubmission | S12 |
@@ -324,13 +324,43 @@ other channel is unchanged. The tables of covariate shift and of the jump at the
 as for arm A'; it finds the source in the variant) writes `inputs/ifs_control.csv` (forecast
 minus stored by variable, lead day and UTC hour) and `inputs/ifs_control_init_jump.csv` (IFS
 lead 0 minus the stored init; the step to hour +1 in arm A and in arm B), from the forecast as
-the source builds it. No IFS skin temperature baseline: A3 is the fine-tuning on IFS forcing at
-short leads (S9).
+the source builds it. Reviewer item A3 is arm B itself, the IFS forecast without fine-tuning;
+A4 its baselines without the ERA5-Land skin temperature (the eval set's baseline list). No IFS
+skin temperature baseline is built.
 
 **S9. Fine-tuning.** A launcher stage for `deep_lst/finetune.py`: an experiment file that names
 its source run, a mandatory tag, a seed. Temporal index files for the fine-tuning and the
 early-stopping period. Before any code: a proposal how "short leads" and "all leads" map onto
 the sampler, since the training horizon is 24 h.
+State 2026-12-02, built (branch `mw/finetune-ifs`, not merged). The arms, from Marieke's plan of
+the forecast integration (experiment 3), all fine-tuned from the run without `tcc` and scored
+like arm B, with IFS forcing, on the samples of arm A:
+
+| Arm | Run | Fine-tuned on | Tests |
+|---|---|---|---|
+| C | `v19_mlp_rollout_smoothl1_h24_full_notcc_ft_ifs_control` | IFS, leads 1 to 24 h | the product shift |
+| D | `v19_mlp_rollout_smoothl1_h144_full_notcc_ft_ifs_control` | IFS, every lead to 144 h | the forecast error as well |
+| E | `v19_mlp_rollout_smoothl1_h24_full_notcc_ft_era5_degraded` | degraded ERA5, 24 h | recency control of C |
+| E-long | `v19_mlp_rollout_smoothl1_h144_full_notcc_ft_era5_degraded` | degraded ERA5, 144 h | recency control of D |
+
+Decided: "short leads" is the training horizon of 24 h; "all leads" is a horizon of 144 h, one
+rollout over the whole forecast as in inference (`conf/horizon/h144.yaml`), so D changes the
+training horizon as well; E-long, degraded ERA5 at 144 h, separates that from the forcing. The
+run name carries the horizon and, in the tag, the source (`notcc_ft_<source>`). Fine-tuning on
+`mtg_new_ft`: the 3000 training sites without the 36 whose ERA5 (4) or ERA5-Land (35) inputs
+are missing at every hour, water and coast cells that a forcing source cannot serve; the same
+sites for every arm, statistics kept from `mtg_new`
+(`scripts/assets/selection_without_missing_inputs.py`, the sites left out in
+`indices_mtg_new_ft_meta.json`). Inits 00 and 12 UTC, 2024-05-01 to 2024-06-12
+(`time_indices_finetune_may_jun`); validation, which chooses the best checkpoint, on the same
+sites, 2024-06-19 to 2024-06-24 (`time_indices_finetune_val_jun`; the gap keeps the 144-hour
+rollouts of the two sets apart). The same for every arm: seed 42, batch 512, learning rate 5e-5
+without warmup, at most 20 x 250 steps, best checkpoint by the validation loss. Launcher:
+stage `finetune` for an experiment file with `from_run`, composed against
+`conf/finetune.yaml`; it refuses a run named as its source, and a training stage that does not
+fit the run. `deep_lst/finetune.py`: seeds, loads the weights strictly, drops the launch block,
+has no test step (scoring is the campaign's). The four runs are in the campaign
+*forecast_forcing*; each experiment file launches only its fine-tuning.
 
 **S10. Reviewer evaluation items.** The count of samples by lead (a fixed pixel set only if the
 counts change with lead), observation validity beside the forecast-limit map in

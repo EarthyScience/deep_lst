@@ -437,7 +437,13 @@ so every key and group above applies, with these additions and changed defaults:
 | `training.max_epochs` | `25` | |
 
 `model.hidden_sizes` and `model.use_residual` are taken from the source run, whatever the
-command line says, so that its weights fit.
+command line says, so that its weights fit. The weights are loaded strictly, the seed is set
+as in training, and there is no test step: the fine-tuned run is scored by inference and
+evaluation. Its name (choices and `tag`) must differ from that of its source.
+
+An experiment file that names `from_run` is a fine-tuning: `deep_lst/launch.py` composes it
+against `conf/finetune.yaml` and runs it with the stage `finetune` in place of `train`
+(example: `conf/experiments/v19_mlp_rollout_smoothl1_h24_full_notcc_ft_ifs_control.yaml`).
 
 ---
 

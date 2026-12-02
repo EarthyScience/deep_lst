@@ -1,17 +1,35 @@
-# Forecast forcing on the reference MLP without total cloud cover. Arm A is the plain forecast
-# (hourly ERA5 and ERA5-Land after the init). Arm A' (era5_3hourly) takes the same inputs as a
-# 3-hourly forecast would provide them, filled back to hourly: every variable that the IFS arm
-# takes from IFS. Arm B (ifs_control) takes these inputs from the IFS control forecast started
-# at the init (ifs_ens_control_2024.zarr), 0.25° also for the ERA5-Land inputs.
-# Every variant has its own folder in the run,
-# results/analyses/<variant>/<eval>/, laid out like an eval folder. The comparison of the arms,
-# every arm on the samples of arm A, is in results/campaigns/forecast_forcing/<eval>/; the inputs
-# of arms A' and B against the hourly ones in its inputs/, B also with the jump at the init
+# Forecast forcing on the reference MLP without total cloud cover (docs/ROADMAP.md, S6 to S9).
+# An arm is a run and the forcing after the init it is scored with:
+#
+#   A        v19_..._h24_full_notcc                       hourly ERA5 and ERA5-Land (the stored inputs)
+#   A'       v19_..._h24_full_notcc/era5_3hourly          the same as a 3-hourly forecast would provide
+#                                                         them, filled back to hourly: every variable
+#                                                         that arm B takes from IFS
+#   B        v19_..._h24_full_notcc/ifs_control           the IFS control forecast started at the init
+#                                                         (ifs_ens_control_2024.zarr), 0.25° also for
+#                                                         the ERA5-Land inputs
+#   C        v19_..._h24_full_notcc_ft_ifs_control        fine-tuned on IFS at leads to 24 h
+#   D        v19_..._h144_full_notcc_ft_ifs_control       fine-tuned on IFS at every lead to 144 h
+#   E        v19_..._h24_full_notcc_ft_era5_degraded      fine-tuned on degraded ERA5, 24 h: control of C
+#   E-long   v19_..._h144_full_notcc_ft_era5_degraded     fine-tuned on degraded ERA5, 144 h: control of D
+#
+# The fine-tuned runs are scored like arm B, with their variant ifs_control (<run>/ifs_control);
+# their plain and era5_3hourly forecasts come with it. They are fine-tuned by their own
+# experiment files (stage finetune) before this campaign scores them.
+# Every variant has its own folder in the run, results/analyses/<variant>/<eval>/, laid out like
+# an eval folder. The comparison of the arms, every arm on the samples of arm A, is in
+# results/campaigns/forecast_forcing/<eval>/; the inputs of arms A' and B against the hourly
+# ones in its inputs/, B also with the jump at the init
 # (deep_lst/preprocessing/forcing_degradation_report.py --variant <variant>).
 # Keys and stages: deep_lst/launch.py. Modes of an override: deep_lst/dataset/overrides.py.
 #   python -m deep_lst.launch forecast_forcing --dry-run
 stages: [infer, evaluate, compare]
-runs: [v19_mlp_rollout_smoothl1_h24_full_notcc]
+runs:
+  - v19_mlp_rollout_smoothl1_h24_full_notcc                   # A, A', B
+  - v19_mlp_rollout_smoothl1_h24_full_notcc_ft_ifs_control    # C
+  - v19_mlp_rollout_smoothl1_h144_full_notcc_ft_ifs_control   # D
+  - v19_mlp_rollout_smoothl1_h24_full_notcc_ft_era5_degraded  # E
+  - v19_mlp_rollout_smoothl1_h144_full_notcc_ft_era5_degraded # E-long
 evals: [eval_mtg_new_val_jul_aug]
 slurm: {infer: cpu_infer}
 variants:
@@ -37,6 +55,6 @@ variants:
         source: ifs_control
 compare:
   reference: v19_mlp_rollout_smoothl1_h24_full_notcc   # arm A
-  metrics: [rmse, bias, acc]
+  metrics: [rmse, bias, skill, acc]   # skill against every baseline of the eval set: clim_smooth, persistence
   days: [1, 2, 3, 4, 5, 6]
   group_by: [init_hour, solar_hour]

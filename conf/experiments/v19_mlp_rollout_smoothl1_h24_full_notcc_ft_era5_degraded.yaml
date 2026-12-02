@@ -1,0 +1,59 @@
+# @package _global_
+# Arm E of the IFS fine-tuning (docs/ROADMAP.md, S9): the reference MLP without tcc,
+# fine-tuned on ERA5 degraded to 3-hourly, horizon 24 h: the recency control of arm C.
+# Fine-tuning on mtg_new_ft, the training sites without those whose ERA5 or ERA5-Land input is
+# missing at every hour; inits 00 and 12 UTC, 2024-05-01 to 2024-06-12. The best checkpoint by
+# the loss on the same sites, 2024-06-19 to 2024-06-24. At most 20 x 250 steps, seed 42,
+# learning rate 5e-5 without warmup (conf/finetune.yaml). Scored in the campaign forecast_forcing.
+#   python -m deep_lst.launch v19_mlp_rollout_smoothl1_h24_full_notcc_ft_era5_degraded --dry-run
+defaults:
+  - override /model: mlp
+  - override /objective: rollout
+  - override /loss: smoothl1
+  - override /horizon: h24
+  - override /data: full
+
+_version: v19
+tag: notcc_ft_era5_degraded
+from_run: v19_mlp_rollout_smoothl1_h24_full_notcc/version_0
+checkpoint: best
+
+# 1. data: as the source run, no total cloud cover (tcc) among the ERA5 inputs.
+features:
+  era5:
+    inputs: [sp, u10, v10, ssrd, strd, tp, tcwv, solar_zenith]
+    context_vars: [sp, u10, v10, ssrd, strd, tp, tcwv, solar_zenith]
+
+# 2. fine-tuning: training sites, 2024; validation on the same sites, later. The selection
+# without the sites a forcing source cannot serve (scripts/assets/selection_without_missing_inputs.py);
+# the statistics stay those of the source run's selection, also at inference.
+_spatial: mtg_new_ft
+_spatial_val: mtg_new_ft
+_temporal_train: finetune_may_jun   # 2024-05-01 to 2024-06-12 (scripts/assets/temporal_period.py)
+_temporal_val: finetune_val_jun     # 2024-06-19 to 2024-06-24
+splits:
+  train:
+    init_hours: [0, 12]
+    stats_spatial: mtg_new
+  val:
+    init_hours: [0, 12]
+    stats_spatial: mtg_new
+  test:
+    stats_spatial: mtg_new
+# the forcing after the init in training and validation; inference takes its own (conf/infer.yaml)
+overrides:
+  - modality: era5
+    variables: [sp, u10, v10, ssrd, strd, tp, tcwv]
+    mode: source
+    source: era5_degraded
+  - modality: era5_land
+    variables: [stl1, stl2, swvl1, swvl2, t2m, d2m]
+    mode: source
+    source: era5_degraded
+training:
+  max_epochs: 20
+  limit_train_batches: 250
+
+# 3. what deep_lst/launch.py submits; inference, evaluation and compare: campaign forecast_forcing
+launch:
+  stages: [finetune]

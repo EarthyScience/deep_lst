@@ -301,6 +301,9 @@ python -m deep_lst.launch <run> --dry-run   # prints every sbatch line and the n
 python -m deep_lst.launch <run>             # submits
 ```
 
+An experiment file that names the run it starts from (`from_run: <run>/<version>`) is a
+fine-tuning: its stage is `finetune` in place of `train` (docs/CONFIGURATION.md, section 4).
+
 The jobs are chained with `afterok`: the inference waits for the training, the verification
 for the inference, the evaluation for the verification. A stage whose output exists is
 skipped, so an experiment can be launched again to fill gaps, for example after adding an

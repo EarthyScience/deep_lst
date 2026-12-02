@@ -22,7 +22,9 @@ class LitDataModule(pl.LightningDataModule):
         self._shared_by_spatial = {}
         self.train_dataset = self._build_split(self.kwargs["train_dataset"])
         self.val_dataset = self._build_split(self.kwargs["val_dataset"])
-        self.test_dataset = self._build_split(self.kwargs["test_dataset"])
+        self.test_dataset = None  # deep_lst/finetune.py has no test split
+        if self.kwargs["test_dataset"] is not None:
+            self.test_dataset = self._build_split(self.kwargs["test_dataset"])
 
     def _build_split(self, split_kwargs):
         modality_ids = self.kwargs["modality_ids"]

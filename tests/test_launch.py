@@ -6,6 +6,8 @@ Covered:
   - every conf/campaign/<name>.yaml is well formed and names runs and eval sets the launcher
     can use
   - the jobs of a campaign on a new run, and their dependencies
+  - a fine-tuning: composed against conf/finetune.yaml, its job behind no other, the inference
+    behind it; its source must exist, the stage must fit the run, its name must differ
   - inference and evaluation of an existing run without an experiment file
   - stages whose output exists are skipped
   - seed replicates and month windows
@@ -232,6 +234,70 @@ def test_experiment_file_with_another_name_is_refused(monkeypatch, tmp_path, pat
 
     with pytest.raises(ValueError, match=f"rename the file to {EXAMPLE}.yaml"):
         launch.plan_campaign(campaign, ("train",), False, paths)
+
+
+# ── a fine-tuning ─────────────────────────────────────────────────────────────
+
+FINETUNE = "v19_mlp_rollout_smoothl1_h24_full_notcc_ft_ifs_control"
+FINETUNE_SOURCE = "v19_mlp_rollout_smoothl1_h24_full_notcc"
+
+
+def test_finetune_starts_from_its_source_and_the_inference_waits_for_it(paths):
+    existing_run(paths, FINETUNE_SOURCE)
+    campaign = {"stages": ["finetune", "infer"], "runs": [FINETUNE], "evals": [HOLDOUT]}
+
+    jobs, skipped = launch.plan_campaign(campaign, ("finetune", "infer"), False, paths)
+
+    assert skipped == []
+    by_name = {job.name: job for job in jobs}
+    finetune = by_name[f"finetune_{FINETUNE}"]
+    assert finetune.stage == "finetune"
+    assert finetune.command == ["srun", "python3", "deep_lst/finetune.py", f"+experiments={FINETUNE}"]
+    assert finetune.profile == "gpu_mlp"
+    assert by_name[f"infer_{FINETUNE}_{HOLDOUT}"].after == [finetune.name]
+
+
+def test_finetune_is_composed_against_the_finetune_config():
+    config, run_name, model = launch.compose_experiment(FINETUNE)
+
+    assert run_name == FINETUNE
+    assert config["from_run"] == f"{FINETUNE_SOURCE}/version_0"
+    assert config["optim"]["learning_rate"] == 5e-5  # conf/finetune.yaml
+    assert config["splits"]["train"]["init_hours"] == [0, 12]
+    assert [entry["source"] for entry in config["overrides"]] == ["ifs_control", "ifs_control"]
+
+
+def test_finetune_needs_an_existing_source(paths):
+    campaign = {"stages": ["finetune"], "runs": [FINETUNE]}
+
+    with pytest.raises(ValueError, match="which does not exist"):
+        launch.plan_campaign(campaign, ("finetune",), False, paths)
+
+
+@pytest.mark.parametrize(
+    "run, stages, message",
+    [
+        (FINETUNE, ("train",), "needs the stage finetune"),
+        (EXAMPLE, ("finetune",), "needs the stage train"),
+    ],
+)
+def test_the_training_stage_must_fit_the_run(paths, run, stages, message):
+    existing_run(paths, FINETUNE_SOURCE)
+    campaign = {"stages": list(stages), "runs": [run]}
+
+    with pytest.raises(ValueError, match=message):
+        launch.plan_campaign(campaign, stages, False, paths)
+
+
+def test_finetune_named_as_its_source_is_refused(monkeypatch, tmp_path):
+    conf_dir = conf_copy(tmp_path)
+    source = CONF_DIR / "experiments" / f"{FINETUNE}.yaml"
+    same_name = source.read_text().replace("tag: notcc_ft_ifs_control", "tag: notcc")
+    (conf_dir / "experiments" / f"{FINETUNE_SOURCE}.yaml").write_text(same_name)
+    monkeypatch.setattr(launch, "CONF_DIR", conf_dir)
+
+    with pytest.raises(ValueError, match="its own from_run"):
+        launch.compose_experiment(FINETUNE_SOURCE)
 
 
 # ── a campaign on an existing run, without an experiment file ─────────────────
@@ -521,7 +587,7 @@ def compare_campaign(**compare):
 def test_arm_is_verified_on_the_reference_after_both_inferences(compare_paths):
     existing_run(compare_paths, "old_run")  # no forecast on the July-August set yet
 
-    jobs, _ = launch.plan_campaign(compare_campaign(), launch.STAGES[1:3] + ("compare",), False, compare_paths, "dev")
+    jobs, _ = launch.plan_campaign(compare_campaign(), ("infer", "evaluate", "compare"), False, compare_paths, "dev")
 
     by_name = {job.name: job for job in jobs}
     plain, variant = f"old_run_{JUL_AUG}", f"old_run_{JUL_AUG}_soil_persist"

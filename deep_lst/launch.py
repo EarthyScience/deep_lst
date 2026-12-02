@@ -4,7 +4,7 @@ An experiment is one file conf/experiments/<run>.yaml: a training run, named by 
 and a launch block that says what is done with it:
 
     launch:
-      stages: [train, infer, evaluate]   # any subset, in this order
+      stages: [train, infer, evaluate]   # any subset, in this order; finetune in place of train
       evals: [<eval>, ...]               # eval sets (conf/eval/), for infer and evaluate
       seeds: [42, 7, 23]                 # optional: replicates <run>_s<seed>
       slurm: {train: <profile>, infer: <profile>}   # optional, conf/slurm/
@@ -20,6 +20,8 @@ and a launch block that says what is done with it:
 The stages:
 
     train     deep_lst/train.py +experiments=<run>
+    finetune  deep_lst/finetune.py +experiments=<run>, for an experiment file that names the run
+              it starts from (from_run: <run>/<version>, composed against conf/finetune.yaml)
     infer     deep_lst/infer.py, one job per eval set
     evaluate  per eval set: the verify passes (verif_init, verif_pixel, verif_anom,
               verif_diurnal), then deep_lst/evaluate.py
@@ -29,11 +31,11 @@ The stages:
               reference (verif_init, verif_anom, verif_diurnal with --campaign and --mask),
               then deep_lst/evaluation/compare.py; out: results/campaigns/<name>/<eval>/
 
-chained with afterok: the inference waits for the training, the verify passes for the
+chained with afterok: the inference waits for the training (or the fine-tuning), the verify passes for the
 inference, evaluate for the verify passes; the steps of an analysis wait for the inference on
 its eval set and for each other; the verify passes of an arm in compare wait for the
 inference of the arm and for that of the reference, compare for them and for the verify passes
-of the reference. A stage whose output exists is skipped: the run folder (train),
+of the reference. A stage whose output exists is skipped: the run folder (train, finetune),
 forecast.zarr (infer), tables/scores.csv (evaluate), the output of a step (analyse), the
 verification of an arm and compare.csv (compare).
 --dry-run prints every sbatch line and the number of jobs, and submits nothing.
@@ -103,7 +105,8 @@ REPO_ROOT = CONF_DIR.parent
 JOB_SCRIPT = "scripts/job.sh"
 LOG_DIR = "scripts/out"
 VERSION = "version_0"  # a launched run is the first version of its folder
-STAGES = ("train", "infer", "evaluate", "analyse", "compare")
+STAGES = ("train", "finetune", "infer", "evaluate", "analyse", "compare")
+TRAINING_STAGES = ("train", "finetune")  # the stages that make a run folder
 CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "evaluate", "analyses", "variants", "compare")
 COMPARE_KEYS = ("reference", "metrics", "windows", "days", "group_by")  # the compare block of a campaign
 VARIANT_KEYS = ("overrides", "init_fill")  # what a variant may change in the inference
@@ -252,18 +255,27 @@ def check_experiment_file(name):
         raise ValueError(f"{path} does not name {missing}")
 
 
+def is_finetune(name):
+    """Whether an experiment file is a fine-tuning: it names the run it starts from."""
+    return "from_run" in load_yaml(experiment_path(name))
+
+
 def compose_experiment(name, overrides=()):
-    """An experiment as the training composes it: the config, the run name, the model option."""
+    """An experiment as the training composes it: the config, the run name, the model option.
+    A fine-tuning is composed as deep_lst/finetune.py composes it, against conf/finetune.yaml."""
+    config_name = "finetune" if is_finetune(name) else "train"
     overrides = [f"+experiments={name}", *overrides]
     with initialize_config_dir(config_dir=str(CONF_DIR), version_base="1.3"):
-        composed = compose(config_name="train", overrides=overrides)
-        with_hydra = compose(config_name="train", overrides=overrides, return_hydra_config=True)
+        composed = compose(config_name=config_name, overrides=overrides)
+        with_hydra = compose(config_name=config_name, overrides=overrides, return_hydra_config=True)
     choices = with_hydra.hydra.runtime.choices
     config = OmegaConf.to_container(composed, resolve=True)
     validate_config(config)
     run_name = experiment_name(config, choices)
     if config["tag"]:
         run_name = f"{run_name}_{config['tag']}"
+    if config_name == "finetune" and run_name == config["from_run"].split("/")[0]:
+        raise ValueError(f"{experiment_path(name)} composes the run {run_name}, its own from_run: give it another tag")
     return config, run_name, choices["model"]
 
 
@@ -526,7 +538,7 @@ def plan_analysis(run, name, overwrite, paths, planned):
     eval_name = config["eval_name"]
     what = f"analyse {name} of {run.name} on {eval_name}"
 
-    has_run = f"train_{run.name}" in planned or paths.experiment_dir(run.name).exists()
+    has_run = trained_in_launch(run.name, planned) or paths.experiment_dir(run.name).exists()
     if not has_run:
         return [], [f"{what}: no trained run"]
     infer_name = f"infer_{run.name}_{eval_name}"
@@ -554,6 +566,11 @@ def plan_analysis(run, name, overwrite, paths, planned):
     return jobs, skipped
 
 
+def trained_in_launch(run_name, planned):
+    """Whether this launch trains or fine-tunes a run; planned: names of the jobs planned so far."""
+    return f"train_{run_name}" in planned or f"finetune_{run_name}" in planned
+
+
 def forecast_label(run_name, eval_name, variant=None):
     """The part of a job name that names one forecast: <run>_<eval>[_<variant>]."""
     label = f"{run_name}_{eval_name}"
@@ -567,7 +584,7 @@ def campaign_arms(campaign, runs, paths, planned):
     in this launch, and each variant of it that changes the forecast."""
     arms = []
     for run in runs:
-        if f"train_{run.name}" not in planned and not paths.experiment_dir(run.name).exists():
+        if not trained_in_launch(run.name, planned) and not paths.experiment_dir(run.name).exists():
             continue
         arms.append(arm_name(run.name))
         for variant, settings in (campaign.get("variants") or {}).items():
@@ -663,6 +680,36 @@ def plan_compare(name, campaign, eval_name, runs, planned, overwrite, paths):
     return jobs, skipped
 
 
+def plan_training(run, stages, campaign, paths):
+    """The job of the stage train or finetune of one run, or what is skipped.
+
+    A run whose experiment file names from_run is fine-tuned, every other one trained; the
+    launch must have the stage that fits the run. A fine-tuning starts from a run folder that
+    must exist.
+    """
+    wanted = [stage for stage in TRAINING_STAGES if stage in stages]
+    if not wanted:
+        return None, []
+    if run.experiment is None:
+        raise ValueError(f"{run.name} cannot be trained: no experiment file {experiment_path(run.name)}")
+    from_run = run.config.get("from_run")
+    stage = "train" if from_run is None else "finetune"
+    if stage not in wanted:
+        raise ValueError(f"{run.name} needs the stage {stage}, this launch has {wanted}")
+    if paths.experiment_dir(run.name).exists():
+        return None, [f"{stage} {run.name}: the run folder exists"]
+    if from_run is not None:
+        source_experiment, source_version = from_run.split("/")
+        if not (paths.experiment_dir(source_experiment) / source_version).exists():
+            raise ValueError(f"{run.name} starts from {from_run}, which does not exist")
+
+    script = {"train": "deep_lst/train.py", "finetune": "deep_lst/finetune.py"}[stage]
+    command = ["srun", "python3", script, f"+experiments={run.experiment}"]
+    command += run.overrides
+    profile = campaign.get("slurm", {}).get(stage, f"gpu_{run.model}")
+    return Job(f"{stage}_{run.name}", stage, profile, command), []
+
+
 def plan_campaign(campaign, stages, overwrite, paths, name=None):
     """All jobs of a campaign, in the order of their submission, and what is skipped. `name`
     names the campaign's folder of the stage compare."""
@@ -673,18 +720,10 @@ def plan_campaign(campaign, stages, overwrite, paths, name=None):
     skipped = []
     runs = campaign_runs(campaign)
     for run in runs:
-        train_job = None
-        if "train" in stages:
-            if run.experiment is None:
-                raise ValueError(f"{run.name} cannot be trained: no experiment file {experiment_path(run.name)}")
-            if paths.experiment_dir(run.name).exists():
-                skipped.append(f"train {run.name}: the run folder exists")
-            else:
-                command = ["srun", "python3", "deep_lst/train.py", f"+experiments={run.experiment}"]
-                command += run.overrides
-                profile = campaign.get("slurm", {}).get("train", f"gpu_{run.model}")
-                train_job = Job(f"train_{run.name}", "train", profile, command)
-                jobs.append(train_job)
+        train_job, train_skipped = plan_training(run, stages, campaign, paths)
+        if train_job is not None:
+            jobs.append(train_job)
+        skipped.extend(train_skipped)
 
         if "infer" in stages or "evaluate" in stages:
             for eval_name in campaign["evals"]:
@@ -760,7 +799,8 @@ def main():
     parser.add_argument(
         "--overwrite",
         action="store_true",
-        help="Submit inference, evaluation and analyses also where their output exists. Training is never repeated.",
+        help="Submit inference, evaluation and analyses also where their output exists. "
+        "Training and fine-tuning are never repeated.",
     )
     parser.add_argument("--dry-run", action="store_true", help="Print the sbatch lines, submit nothing.")
     args = parser.parse_args()
