@@ -7,20 +7,21 @@ mapped to the nearest cells of a modality's stores and read as physical, not nor
 
 import numpy as np
 
-from deep_lst.dataset.dataset import PATHS, _load_anchor_ids
+from deep_lst.dataset.dataset import _load_anchor_ids
 from deep_lst.dataset.preload import open_readers, preload_modality
-from deep_lst.utils.io import default_sources
+from deep_lst.utils.io import ExperimentPaths, default_sources
 from deep_lst.utils.spatial import store_grid
 
 
-def stores_of(modality, load):
+def stores_of(modality, load, *, paths=None):
     """{store name: [variables]} for the variables of `load`.
 
     A variable is taken from the first store of the modality (in the order of
     conf/sources/product.yaml) that holds it. It does not have to be listed there, so an
     analysis can read variables that training does not load.
     """
-    readers = open_readers(default_sources()[modality], PATHS)
+    paths = paths or ExperimentPaths()
+    readers = open_readers(default_sources()[modality], paths)
     stores = {}
     for variables in load.values():
         for variable in variables:
@@ -31,7 +32,7 @@ def stores_of(modality, load):
     return stores
 
 
-def load_store_columns(modality, spatial, load, anchor="mtg", day_range=None, num_workers=8):
+def load_store_columns(modality, spatial, load, anchor="mtg", day_range=None, num_workers=8, *, paths=None):
     """Raw store columns of one modality for one spatial selection.
 
     Args:
@@ -42,6 +43,7 @@ def load_store_columns(modality, spatial, load, anchor="mtg", day_range=None, nu
         anchor: "mtg", or the modality whose grid rows the anchor ids are.
         day_range: (start_day, end_day) in days since 1970, end exclusive. Default: 2016 to 2025.
         num_workers: Threads that read time blocks in parallel.
+        paths: Paths for the selection, product stores and their grids.
 
     Returns:
         columns: {leaf: tensor}; leaves on the hourly axis (n_unique, n_days * 24, C), static
@@ -52,11 +54,12 @@ def load_store_columns(modality, spatial, load, anchor="mtg", day_range=None, nu
             to per-anchor order.
         anchor_ids: The anchor ids of the selection.
     """
-    anchor_ids = _load_anchor_ids(spatial)
-    source = {"stores": stores_of(modality, load), "load": load}
-    anchor_grid = None if anchor == "mtg" else store_grid(anchor)
+    paths = paths or ExperimentPaths()
+    anchor_ids = _load_anchor_ids(spatial, paths)
+    source = {"stores": stores_of(modality, load, paths=paths), "load": load}
+    anchor_grid = None if anchor == "mtg" else store_grid(anchor, paths)
     columns, inverse, cell_lonlat = preload_modality(
-        source, anchor, anchor_ids, PATHS, anchor_grid=anchor_grid, day_range=day_range, num_workers=num_workers
+        source, anchor, anchor_ids, paths, anchor_grid=anchor_grid, day_range=day_range, num_workers=num_workers
     )
-    unique_rows = store_grid(modality).nearest_rows(cell_lonlat[:, 0], cell_lonlat[:, 1])
+    unique_rows = store_grid(modality, paths).nearest_rows(cell_lonlat[:, 0], cell_lonlat[:, 1])
     return columns, np.asarray(unique_rows), inverse, anchor_ids
