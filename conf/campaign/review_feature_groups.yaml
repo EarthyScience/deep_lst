@@ -6,3 +6,7 @@ compare:
   reference: v19_mlp_rollout_smoothl1_h24_full
   group_by: [init_hour, init_month, solar_hour]
   # windows" # [all, kg_arid, kg_arid_day, kg_arid_night]
+  labels:
+    v19_mlp_rollout_smoothl1_h24_full: Reference
+    v19_mlp_rollout_smoothl1_h24_full_notcc: No TCC (IFS control)
+    v19_mlp_rollout_smoothl1_h24_noera5land: No Era5Land
