@@ -12,21 +12,29 @@ stages: [infer, evaluate, compare]
 runs: [v19_mlp_rollout_smoothl1_h24_full]
 evals: [eval_mtg_new_val]
 variants:
+  forcing_climatology:   # 2b: every ERA5 and ERA5-Land input after the init from its climatology
+    overrides:
+      - {modality: era5, variables: [sp, u10, v10, ssrd, strd, tp, tcwv, tcc], mode: source, source: climatology}
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2, t2m, d2m], mode: source, source: climatology}
+  lst_mask:              # C1: no LST lookback, the start state from the smoothed climatology
+    overrides:
+      - {modality: seviri, variables: [LST], mode: mask}
+  lst_climatology:       # C1: the LST lookback and the start state from the smoothed climatology
+    overrides:
+      - {modality: seviri, variables: [LST], mode: climatology}
   soil_persist:   # soil temperature and soil moisture of ERA5-Land, both layers
     overrides:
       - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
   fvc_persist:    # fraction of vegetation cover of SEVIRI
     overrides:
       - {modality: seviri, variables: [FVC], mode: persist_init}
-  lst_climatology:       # C1: the LST lookback and the start state from the smoothed climatology
-    overrides:
-      - {modality: seviri, variables: [LST], mode: climatology}
-  lst_mask:              # C1: no LST lookback, the start state from the smoothed climatology
-    overrides:
-      - {modality: seviri, variables: [LST], mode: mask}
-  forcing_climatology:   # 2b: every ERA5 and ERA5-Land input after the init from its climatology
-    overrides:
-      - {modality: era5, variables: [sp, u10, v10, ssrd, strd, tp, tcwv, tcc], mode: source, source: climatology}
-      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2, t2m, d2m], mode: source, source: climatology}
+
 compare:
   reference: v19_mlp_rollout_smoothl1_h24_full   # the plain forecast
+  labels:
+    v19_mlp_rollout_smoothl1_h24_full: Reference
+    v19_mlp_rollout_smoothl1_h24_full/soil_persist: Soil persistence
+    v19_mlp_rollout_smoothl1_h24_full/fvc_persist: FVC persistence
+    v19_mlp_rollout_smoothl1_h24_full/lst_climatology: LST climatology (lookback+init)
+    v19_mlp_rollout_smoothl1_h24_full/lst_mask: LST climatology (init)
+    v19_mlp_rollout_smoothl1_h24_full/forcing_climatology: Forcing climatology
