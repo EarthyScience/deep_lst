@@ -258,7 +258,7 @@ def experiment_name(config: dict, choices: dict) -> str:
 
 
 def validate_config(config: dict) -> None:
-    """Fail on an objective that the chosen data option cannot serve, before any data is read."""
+    """Validate the objective and loader settings before any data is read."""
     keys = get_keys_from_config(split_views(config)["train"])
     prognostic_keys = keys["prognostic_keys"]
     diagnostic_keys = keys["diagnostic_keys"]
@@ -277,6 +277,14 @@ def validate_config(config: dict) -> None:
                 f"objective.init_fill={objective['init_fill']} needs a diagnostic copy of every prognostic "
                 f"(data=full_joint); no diagnostic copy of {without_copy}"
             )
+
+    training = config["training"]
+    batch_size = training.get("batch_size")
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError(f"training.batch_size must be a positive integer (got {batch_size!r})")
+    num_workers = training.get("num_workers")
+    if type(num_workers) is not int or num_workers < 0:
+        raise ValueError(f"training.num_workers must be a non-negative integer (got {num_workers!r})")
 
 
 def get_keys_from_config(dataset_config):
