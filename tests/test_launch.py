@@ -635,6 +635,27 @@ def test_compare_passes_the_labels_of_the_arms(compare_paths):
     assert passed == ["old_run=A", "old_run/soil_persist=soil held"]
 
 
+def test_compare_runs_again_on_the_verified_arms(compare_paths):
+    existing_run(compare_paths, "old_run")
+    for variant in (None, "soil_persist"):
+        results_dir = compare_paths.results_dir("old_run", launch.VERSION, JUL_AUG, variant)
+        (results_dir / "forecast.zarr").mkdir(parents=True)
+        (results_dir / "verif").mkdir()
+        for file in launch.COMPARED_FILES:
+            (results_dir / "verif" / file).touch()
+    arm_verif = compare_paths.arm_dir("dev", JUL_AUG, "old_run/soil_persist") / "verif"
+    arm_verif.mkdir(parents=True)
+    for file in launch.COMPARED_FILES:
+        (arm_verif / file).touch()
+    (compare_paths.campaign_dir("dev", JUL_AUG) / "compare.csv").touch()
+
+    jobs, skipped = launch.plan_campaign(compare_campaign(), ("compare",), False, compare_paths, "dev")
+
+    assert [job.name for job in jobs] == [f"compare_dev_{JUL_AUG}"]  # no arm verified again
+    assert jobs[0].after == []
+    assert any("is verified on the reference's samples" in line for line in skipped)
+
+
 def test_compare_needs_a_verified_reference_and_two_arms(compare_paths):
     existing_run(compare_paths, "old_run")
     jobs, skipped = launch.plan_campaign(compare_campaign(), ("compare",), False, compare_paths, "dev")

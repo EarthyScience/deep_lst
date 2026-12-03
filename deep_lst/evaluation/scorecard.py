@@ -6,11 +6,11 @@ hour 10-15) and by night (22-03), each with one column per forecast day. The win
 kg_<group>_<day|night> of the verification; their scores are those of compare.csv, pooled sums.
 
 Rows, in two blocks:
-    against the reference   every other arm, one row group per score, each as an improvement:
-                            RMSE reduction in % of the reference's RMSE, |bias| reduction in K,
-                            ACC gain
-    against the baselines   every arm, the reference first, one row group per baseline: the
-                            skill 1 - RMSE / RMSE_baseline in %
+    Scores          every arm but the reference against the reference, one row group per
+                    score, each as an improvement: RMSE reduction in % of the reference's
+                    RMSE, |bias| reduction in K, ACC gain
+    Skill scores    every arm, the reference first, one row group per baseline: the skill
+                    1 - RMSE / RMSE_baseline in %
 
 Every value is signed so that positive is better, and one colour scale holds for every row and
 every campaign: blue = better, red = worse, grey = within the smallest bin. The bins are fixed
@@ -107,7 +107,7 @@ def card_rows(daily, reference, arms, labels, baselines, days):
             ("|Bias| reduction [K]", "bias", bias_rows),
             ("ACC gain", "acc", acc_rows),
         ]
-        blocks.append((f"Against the reference ({labels[reference]})", reference_groups))
+        blocks.append(("Scores", reference_groups))
 
     baseline_groups = []
     for baseline in baselines:
@@ -118,7 +118,7 @@ def card_rows(daily, reference, arms, labels, baselines, days):
             rows.append((labels[arm], column_values(100.0 * skill, days), skill_starts))
         title = f"Skill vs {BASELINE_LABELS.get(baseline, baseline)} [%]"
         baseline_groups.append((title, "skill", rows))
-    blocks.append(("Against the baselines", baseline_groups))
+    blocks.append(("Skill scores", baseline_groups))
     return blocks
 
 

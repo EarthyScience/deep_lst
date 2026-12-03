@@ -665,7 +665,9 @@ inference of its arm and for that of the reference. The job `compare_<campaign>_
 (profile `evaluate`, `deep_lst/evaluation/compare.py`) waits for them and for the verify passes
 of the reference, whose own verification it reads. Its outputs are in
 `results/campaigns/<campaign>/<eval>/` (`docs/CONFIGURATION.md`, section 8.2). A finished arm
-(its three files) and a finished comparison (`compare.csv`) are skipped. By hand:
+(its three files) is skipped; the compare job runs at every launch and rewrites the tables and
+figures, so a new plot or new labels need only `uv run launch <campaign> --stages compare`.
+By hand:
 
 ```
 python -m deep_lst.evaluation.verif_init --experiment <run> --eval_name <eval> --variant <variant> \

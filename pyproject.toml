@@ -41,6 +41,9 @@ dependencies = [
     "gribberish>=1.11.0",
 ]
 
+[project.scripts]
+launch = "deep_lst.launch:main"   # uv run launch <experiment or campaign> [--dry-run]
+
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]
 build-backend = "setuptools.build_meta"

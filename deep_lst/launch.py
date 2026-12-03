@@ -37,7 +37,8 @@ its eval set and for each other; the verify passes of an arm in compare wait for
 inference of the arm and for that of the reference, compare for them and for the verify passes
 of the reference. A stage whose output exists is skipped: the run folder (train, finetune),
 forecast.zarr (infer), tables/scores.csv (evaluate), the output of a step (analyse), the
-verification of an arm and compare.csv (compare).
+verification of an arm (compare). The compare job itself runs at every launch with the stage
+compare and rewrites the campaign's tables and figures.
 --dry-run prints every sbatch line and the number of jobs, and submits nothing.
 
 A variant is the inference of the same checkpoint with something changed: inputs overridden
@@ -673,10 +674,8 @@ def plan_compare(name, campaign, eval_name, runs, planned, overwrite, paths):
             command += ["--windows", *verification["windows"], *month_args]
             jobs.append(Job(f"{prefix}_{name}_{label}", "compare", "verif", command, after, verification["memory"]))
 
-    done_marker = paths.campaign_dir(name, eval_name) / "compare.csv"
-    if done_marker.exists() and not overwrite and not jobs and not reference_verify:
-        skipped.append(f"{what}: {done_marker.name} exists")
-        return jobs, skipped
+    # compare itself always runs: it takes minutes, and its tables and figures follow the
+    # campaign file and the code of the day
     command = ["python3", "-m", "deep_lst.evaluation.compare", "--campaign", name, "--eval_name", eval_name]
     command += ["--arms", *compared]
     for key in ("metrics", "windows", "group_by", "days"):
