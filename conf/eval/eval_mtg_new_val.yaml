@@ -11,4 +11,4 @@ splits:
 # deep_lst/evaluation/masks.py, and the memory of one verify pass.
 verification:
   windows: [plain, green, fvc, kg]
-  memory: 320G
+  memory: 400G
