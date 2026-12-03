@@ -26,6 +26,8 @@ Writes to results/campaigns/<campaign>/<eval_name>/:
                                group by day and by night, forecast day; written when the
                                reference is verified on the windows kg_<group>_<day|night>
     compare_scorecard_<metric>.tex  its numbers: the arms by these windows and forecast day
+    compare_scorecard_solar.pdf  the score card by local solar hour: Koeppen-Geiger group on the
+                               first and the last forecast day, from diurnal.nc (always written)
 
 Run: python -m deep_lst.evaluation.compare --campaign <c> --eval_name <e> \\
          --arms <reference> <run>/<variant> ... [--metrics rmse acc] [--group_by init_hour] \\
@@ -44,7 +46,7 @@ from deep_lst.utils.io import ExperimentPaths, split_arm
 from .derive import MOMENT_NAMES, anomaly_scores, day_labels
 from .masks import KG_GROUPS, WINDOW_LABELS
 from .plots import BASELINE_LABELS, apply_print_style
-from .scorecard import CARD_WINDOWS, draw_scorecard
+from .scorecard import CARD_WINDOWS, REGIONS, draw_scorecard, draw_solar_scorecard
 from .tables import SHORT_BASELINE_LABELS, _emit_latex
 from .verif_cell import REFERENCES
 
@@ -162,19 +164,26 @@ def scores(sums):
     )
 
 
-def arm_scores(verif_dir, windows, groupings, baselines):
-    """(scores by lead hour, scores by forecast day) of one arm; the solar-hour groups by day only."""
+def arm_scores(verif_dir, windows, groupings, baselines, solar_windows=()):
+    """(scores by lead hour, scores by forecast day, scores by solar hour and forecast day) of
+    one arm. The scores by solar hour, from diurnal.nc, are of solar_windows and, when solar_hour
+    is a grouping, of the windows too, whose solar-hour groups the daily scores then also hold."""
     by_init = xr.open_dataset(verif_dir / "by_init.nc", decode_timedelta=False)
     anom = xr.open_dataset(verif_dir / "anom.nc", decode_timedelta=False)
     init_groupings = [grouping for grouping in groupings if grouping != "solar_hour"]
     sums = init_sums(by_init, anom, windows, init_groupings).sel(baseline=baselines)
     hourly = scores(sums)
     daily = scores(sums.groupby(day_labels(sums["lead"])).sum("lead"))
+    solar_wanted = list(solar_windows)
     if "solar_hour" in groupings:
-        diurnal = xr.open_dataset(verif_dir / "diurnal.nc")
-        solar = scores(solar_sums(diurnal, windows, baselines))
+        solar_wanted += [window for window in windows if window not in solar_wanted]
+    solar = None
+    if solar_wanted:
+        diurnal = xr.open_dataset(verif_dir / "diurnal.nc")  # once: a second open of the file can crash
+        solar = scores(solar_sums(diurnal, solar_wanted, baselines))
+    if "solar_hour" in groupings:
         daily = xr.concat([daily, solar], dim="group", join="outer").sel(window=windows)  # in the order asked
-    return hourly, daily
+    return hourly, daily, solar
 
 
 def arm_label(arm, arms, labels=None):
@@ -317,12 +326,11 @@ def main():
     baselines = [str(baseline) for baseline in reference_by_init["baseline"].values]
     with_card = all(window in verified for window in CARD_WINDOWS)
 
-    hourly, daily, card, arms = [], [], [], []
+    region_windows = [region for region, _ in REGIONS]
+    hourly, daily, card, solar_card, arms = [], [], [], [], []
     for arm in args.arms:
         verif_dir = arm_verif_dir(paths, args.campaign, args.eval_name, arm, reference, args.version)
         missing = [name for name in VERIF_FILES if not (verif_dir / name).exists()]
-        if "solar_hour" not in args.group_by and "diurnal.nc" in missing:
-            missing.remove("diurnal.nc")
         if missing:
             if arm == reference:
                 raise FileNotFoundError(f"the reference {arm} has no {missing} in {verif_dir}")
@@ -331,11 +339,14 @@ def main():
         read_windows = list(windows)
         if with_card:
             read_windows += [window for window in CARD_WINDOWS if window not in windows]
-        arm_hourly, arm_daily = arm_scores(verif_dir, read_windows, args.group_by, baselines)
+        arm_hourly, arm_daily, arm_solar = arm_scores(
+            verif_dir, read_windows, args.group_by, baselines, solar_windows=region_windows
+        )
         hourly.append(arm_hourly.sel(window=windows))
         daily.append(arm_daily.sel(window=windows))
         if with_card:
             card.append(arm_daily.sel(group="all", window=list(CARD_WINDOWS)))
+        solar_card.append(arm_solar.sel(window=region_windows))
         arms.append(arm)
     hourly = xr.concat(hourly, dim="arm").assign_coords(arm=arms)
     daily = xr.concat(daily, dim="arm").assign_coords(arm=arms)
@@ -350,9 +361,12 @@ def main():
     hourly.to_netcdf(out_dir / "compare.nc")
     write_csv(out_dir / "compare.csv", daily, reference, args.metrics, baselines, days)
     write_tex(out_dir, daily, reference, arms, args.metrics, baselines, days, labels)
+    card_labels = {arm: arm_label(arm, arms, labels) for arm in arms}
+    solar_card = xr.concat(solar_card, dim="arm").assign_coords(arm=arms)
+    path = out_dir / "compare_scorecard_solar.pdf"
+    draw_solar_scorecard(solar_card, reference, arms, card_labels, baselines, days, path)
     if with_card:
-        card = xr.concat(card, dim="arm").assign_coords(arm=arms)
-        card_labels = {arm: arm_label(arm, arms, labels) for arm in arms}
+        card = xr.concat(card, dim="arm").assign_coords(arm=arms).sel(day=days)
         draw_scorecard(card, reference, arms, card_labels, baselines, out_dir / "compare_scorecard.pdf")
         card_tex = card.expand_dims(group=["all"])  # the layout write_tex reads
         write_tex(out_dir, card_tex, reference, arms, args.metrics, baselines, days, labels, stem="compare_scorecard")

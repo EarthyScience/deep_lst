@@ -71,7 +71,7 @@ the runs:
       windows: [all, day, night, kg_arid, kg_tropical, kg_temperate]
       days: [1, 3, 6]                  # forecast days of the table
       group_by: [init_hour, init_month, solar_hour]
-      labels: {<arm>: <label>}         # names of arms in the tables and figures
+      labels: {<arm>: <label>}         # only these arms, in this order, under these names
 
 An arm of a campaign is the plain forecast of a run, <run>, or a variant, <run>/<variant>.
 
@@ -608,6 +608,9 @@ def plan_compare(name, campaign, eval_name, runs, planned, overwrite, paths):
     launch submits them. The compare job waits for those passes and for the reference's own
     verify passes (stage evaluate) when this launch submits them; otherwise the reference's
     verification has to exist.
+
+    With labels, only the labelled arms are compared, in the order of the labels (the reference
+    first); the reference must be one of them.
     """
     block = campaign.get("compare") or {}
     what = f"compare {name} on {eval_name}"
@@ -616,12 +619,20 @@ def plan_compare(name, campaign, eval_name, runs, planned, overwrite, paths):
     reference = block.get("reference", arms[0] if arms else None)
     if reference is not None and reference not in arms:
         raise ValueError(f"{what}: the reference {reference} is no arm of the campaign; the arms are {arms}")
-    if len(arms) < 2:
-        return [], [f"{what}: fewer than two arms ({arms})"]
     labels = block.get("labels", {})
     unknown_labels = [arm for arm in labels if arm not in arms]
     if unknown_labels:
         raise ValueError(f"{what}: compare.labels names {unknown_labels}, no arms of the campaign; the arms are {arms}")
+    skipped = []
+    if labels:
+        if reference not in labels:
+            raise ValueError(f"{what}: compare.labels selects the arms and must label the reference {reference}")
+        for arm in arms:
+            if arm not in labels:
+                skipped.append(f"{what}: {arm} has no label, left out")
+        arms = list(labels)
+    if len(arms) < 2:
+        return [], skipped + [f"{what}: fewer than two arms ({arms})"]
 
     reference_run, reference_variant = split_arm(reference)
     reference_label = forecast_label(reference_run, eval_name, reference_variant)
@@ -641,7 +652,6 @@ def plan_compare(name, campaign, eval_name, runs, planned, overwrite, paths):
     if months:
         month_args = ["--months", *[str(month) for month in months]]
     jobs = []
-    skipped = []
     compared = [reference]
     for arm in arms:
         if arm == reference:
