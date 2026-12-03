@@ -711,7 +711,7 @@ Every key of the block `compare` is optional:
 | `windows` | `all`, `day`, `night` and the Koeppen-Geiger groups, as far as verified | windows of the verification (`verification.windows` of the evaluation set) |
 | `days` | every forecast day | the forecast days of the table |
 | `group_by` | none | scores also per `init_hour`, `init_month` (of the init) or `solar_hour` (local solar hour of the valid time, by forecast day, windows `all` and the Koeppen-Geiger groups only), besides all inits |
-| `labels` | the variant, or the run where the arms are of several runs | names of the arms in the tables and figures, `{<arm>: <label>}` |
+| `labels` | every arm, named by the variant, or the run where the arms are of several runs | the arms to compare, in this order, and their names in the tables and figures, `{<arm>: <label>}`; the reference must be one of them, an arm without a label is left out |
 
 The scores pool the sums of the verification over the inits of a group and over the leads of a
 forecast day before they are formed; a correlation comes from the pooled moments. The outputs,
@@ -731,6 +731,11 @@ reduction in K, ACC gain), the second every arm against each baseline (skill in 
 is signed so that positive is better: blue = better, red = worse, on bins that are fixed for
 every campaign. A dashed box marks the days from which the arm is no longer skilful: in the ACC
 rows from the day its ACC is below 0.5, in a skill row from the day that skill is below 0.
+
+Compare always draws a second card, `compare_scorecard_solar.pdf`, with the same rows. Its
+columns are the Koeppen-Geiger groups, each on the first and the last forecast day of `days`, and
+the local solar hours 0-23, from the arms' `diurnal.nc`. Here every hour below the limit has its
+own box. Its numbers are in `compare.csv` when `group_by` has `solar_hour`.
 
 ### 8.3 `conf/slurm/`
 

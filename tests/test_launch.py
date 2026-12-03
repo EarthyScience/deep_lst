@@ -656,6 +656,22 @@ def test_compare_runs_again_on_the_verified_arms(compare_paths):
     assert any("is verified on the reference's samples" in line for line in skipped)
 
 
+def test_labels_select_and_order_the_arms(compare_paths):
+    existing_run(compare_paths, "old_run")
+    existing_run(compare_paths, "other_run")
+    campaign = compare_campaign(labels={"old_run": "A", "other_run/soil_persist": "B", "old_run/soil_persist": "C"})
+    campaign["runs"] = ["old_run", "other_run"]
+
+    jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate", "compare"), False, compare_paths, "dev")
+
+    compare = jobs[-1]
+    arms = compare.command[compare.command.index("--arms") + 1 : compare.command.index("--labels")]
+    assert arms == ["old_run", "other_run/soil_persist", "old_run/soil_persist"]
+    assert f"compare dev on {JUL_AUG}: other_run has no label, left out" in skipped
+    masked = [job.name for job in jobs if job.name.startswith("cinit_")]
+    assert masked == [f"cinit_dev_other_run_{JUL_AUG}_soil_persist", f"cinit_dev_old_run_{JUL_AUG}_soil_persist"]
+
+
 def test_compare_needs_a_verified_reference_and_two_arms(compare_paths):
     existing_run(compare_paths, "old_run")
     jobs, skipped = launch.plan_campaign(compare_campaign(), ("compare",), False, compare_paths, "dev")
@@ -677,6 +693,7 @@ def test_compare_needs_a_verified_reference_and_two_arms(compare_paths):
         ({"order": ["old_run"]}, "unknown keys"),
         ({"labels": ["plain"]}, "compare.labels must map"),
         ({"labels": {"old_run/no_such_variant": "x"}}, "no arms of the campaign"),
+        ({"labels": {"old_run/soil_persist": "x"}}, "must label the reference"),
     ],
 )
 def test_malformed_compare_block_is_refused(compare_paths, compare, message):

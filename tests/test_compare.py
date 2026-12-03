@@ -8,8 +8,9 @@ Covered, on synthetic verification files:
   - an arm with the reference's files differs from it by exactly 0, its coverage is 1
   - compare writes its table, csv and figures; an arm without files is left out
   - the score card and its tables are written when the card's windows are verified, with the
-    labels of the campaign; a box starts at the first day below its limit, in the ACC rows
-    (ACC_LIMIT) and the skill rows (SKILL_LIMIT) only
+    labels of the campaign, and the card by solar hour; by forecast day a box runs from the
+    first day below its limit, by solar hour each hour below it has its own; boxes only in the
+    ACC rows (ACC_LIMIT) and the skill rows (SKILL_LIMIT)
   - the mask: an arm keeps its forecast only where the reference has one
 """
 
@@ -25,7 +26,16 @@ import xarray as xr
 from deep_lst.evaluation import compare
 from deep_lst.evaluation.common import mask_to_arm
 from deep_lst.evaluation.derive import MOMENT_NAMES, anomaly_scores, day_labels, pooled_mean
-from deep_lst.evaluation.scorecard import ACC_LIMIT, CARD_WINDOWS, SKILL_LIMIT, card_rows, first_below
+from deep_lst.evaluation.scorecard import (
+    ACC_LIMIT,
+    CARD_WINDOWS,
+    REGIONS,
+    SKILL_LIMIT,
+    card_rows,
+    day_blocks,
+    hour_blocks,
+    spans_below,
+)
 from deep_lst.utils.io import ExperimentPaths
 
 INITS = pd.date_range("2024-07-25", periods=16, freq="12h")  # two months, 00 and 12 UTC
@@ -95,7 +105,7 @@ def write_verif(folder, seed):
 
 def test_scores_pool_the_sums_of_a_group_before_the_score(tmp_path):
     by_init, anom = write_verif(tmp_path / "verif", seed=0)
-    hourly, daily = compare.arm_scores(tmp_path / "verif", WINDOWS, ["init_hour", "solar_hour"], BASELINES)
+    hourly, daily, _ = compare.arm_scores(tmp_path / "verif", WINDOWS, ["init_hour", "solar_hour"], BASELINES)
 
     day = day_labels(by_init["lead"])
     expected = np.sqrt(pooled_mean(by_init["mse_model"], by_init["n"], dim=["init", "lead"], group=day))
@@ -162,13 +172,14 @@ def test_compare_draws_the_score_card_with_the_labels(tmp_path, monkeypatch):
 
     out = paths.campaign_dir("dev", EVAL)
     assert (out / "compare_scorecard.pdf").exists()
+    assert (out / "compare_scorecard_solar.pdf").exists()
     table = (out / "compare_scorecard_rmse.tex").read_text()
     assert "Arid, day" in table and "Temperate, night" in table
     assert "arm B" in table and "other" not in table  # the label replaces the variant
     assert "arm B" in (out / "compare_rmse.tex").read_text()  # in the plain tables too
 
 
-def test_box_starts_at_the_first_day_below_the_limit():
+def test_box_runs_from_the_first_day_below_the_limit():
     days = [1, 2, 3]
     acc = np.full((len(CARD_WINDOWS), len(days)), ACC_LIMIT + 0.1)
     acc[0, 1] = ACC_LIMIT - 0.1  # first window: below from day 2 on
@@ -176,9 +187,27 @@ def test_box_starts_at_the_first_day_below_the_limit():
     acc[3, 2] = ACC_LIMIT - 0.01  # fourth window: day 3 only
     field = xr.DataArray(acc, dims=("window", "day"), coords={"window": list(CARD_WINDOWS), "day": days})
 
-    starts = first_below(field, days, ACC_LIMIT)
+    spans = spans_below(field, day_blocks(days), ACC_LIMIT, to_block_end=True)
 
-    assert starts == [1, None, None, 3 * len(days) + 2, None, None]
+    assert spans == [(1, 3), (3 * len(days) + 2, 4 * len(days))]
+
+
+def test_box_by_solar_hour_marks_each_hour_below_the_limit():
+    days, hours = [1, 2, 10], list(range(24))
+    regions = [region for region, _ in REGIONS]
+    skill = np.full((len(hours), len(regions), len(days)), 0.2)
+    skill[3, 0, 0] = SKILL_LIMIT - 0.1  # first region, day 1: hours 3 and 5, not 4
+    skill[5, 0, 0] = SKILL_LIMIT - 0.1
+    skill[7, 0, 1] = SKILL_LIMIT - 0.1  # day 2 is not on the card
+    skill[0, 2, 2] = SKILL_LIMIT - 0.1  # last region, day 10, hour 0
+    groups = [f"solar_hour_{hour:02d}" for hour in hours]
+    field = xr.DataArray(
+        skill, dims=("group", "window", "day"), coords={"group": groups, "window": regions, "day": days}
+    )
+
+    spans = spans_below(field, hour_blocks(days, hours), SKILL_LIMIT, to_block_end=False)
+
+    assert spans == [(3, 4), (5, 6), (5 * 24, 5 * 24 + 1)]
 
 
 def test_boxes_only_in_the_acc_and_skill_rows():
@@ -201,20 +230,20 @@ def test_boxes_only_in_the_acc_and_skill_rows():
     )
     labels = {"ref": "Ref", "b": "B"}
 
-    blocks = card_rows(daily, "ref", arms, labels, BASELINES, days)
+    card = card_rows(daily, "ref", arms, labels, BASELINES, day_blocks(days), to_block_end=True)
 
-    starts = {}
-    for _, groups in blocks:
+    spans = {}
+    for _, groups in card:
         for group_title, _, rows in groups:
-            for label, _, box_starts in rows:
-                starts[(group_title, label)] = box_starts
-    assert starts[("RMSE reduction [%]", "B")] is None
-    assert starts[("|Bias| reduction [K]", "B")] is None
-    assert starts[("ACC gain", "B")] == [0, 2, 4, 6, 8, 10]
-    skill_rows = [key for key in starts if key[0].startswith("Skill")]
+            for label, _, row_spans in rows:
+                spans[(group_title, label)] = row_spans
+    assert spans[("RMSE reduction [%]", "B")] == []
+    assert spans[("|Bias| reduction [K]", "B")] == []
+    assert spans[("ACC gain", "B")] == [(0, 2), (2, 4), (4, 6), (6, 8), (8, 10), (10, 12)]
+    skill_rows = [key for key in spans if key[0].startswith("Skill")]
     first_baseline = skill_rows[0][0]
-    assert starts[(first_baseline, "B")] == [1, None, None, None, None, None]
-    assert starts[(first_baseline, "Ref")] == [None] * len(CARD_WINDOWS)
+    assert spans[(first_baseline, "B")] == [(1, 2)]
+    assert spans[(first_baseline, "Ref")] == []
 
 
 def test_unverified_window_is_refused(tmp_path, monkeypatch):

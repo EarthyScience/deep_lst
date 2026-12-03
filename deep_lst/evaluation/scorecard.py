@@ -1,9 +1,13 @@
-"""The score card of a campaign: compare_scorecard.pdf of the stage compare
-(deep_lst/evaluation/compare.py), in the style of the ECMWF score cards.
+"""The score cards of a campaign, compare_scorecard.pdf and compare_scorecard_solar.pdf of the
+stage compare (deep_lst/evaluation/compare.py), in the style of the ECMWF score cards.
 
-Columns: the three Koeppen-Geiger groups (arid, tropical, temperate), each by day (local solar
-hour 10-15) and by night (22-03), each with one column per forecast day. The windows are
-kg_<group>_<day|night> of the verification; their scores are those of compare.csv, pooled sums.
+Columns, under the three Koeppen-Geiger groups (arid, tropical, temperate):
+    compare_scorecard.pdf        per group by day (local solar hour 10-15) and by night (22-03),
+                                 one column per forecast day: the windows kg_<group>_<day|night>
+                                 of the verification, the scores of compare.csv (pooled sums)
+    compare_scorecard_solar.pdf  per group the first and the last forecast day, one column per
+                                 local solar hour: the scores from diurnal.nc, pixels of the
+                                 group pooled, as in compare_solar_hour.pdf
 
 Rows, in two blocks:
     Scores          every arm but the reference against the reference, one row group per
@@ -14,12 +18,13 @@ Rows, in two blocks:
 
 Every value is signed so that positive is better, and one colour scale holds for every row and
 every campaign: blue = better, red = worse, grey = within the smallest bin. The bins are fixed
-and saturate at their outer edges. A dashed box marks the forecast days from the first day on
-that the arm is no longer skilful: in the ACC rows from the day its ACC falls below ACC_LIMIT,
-in a skill row from the day that skill falls below SKILL_LIMIT. The RMSE and bias rows have
-no box.
+and saturate at their outer edges. A dashed box marks where the arm is not skilful: in the ACC
+rows where its ACC is below ACC_LIMIT, in a skill row where that skill is below SKILL_LIMIT;
+the RMSE and bias rows have none. By forecast day a box runs from the first day below the
+limit to the end of the block; by solar hour every hour below the limit has its own box.
 
-The numbers of the card are in compare_scorecard_<score>.tex, written by compare.
+The numbers of compare_scorecard.pdf are in compare_scorecard_<score>.tex, written by compare;
+those by solar hour are in compare.csv when compare groups by solar hour.
 """
 
 import matplotlib.pyplot as plt
@@ -52,6 +57,8 @@ SCALES = {
 
 # Sizes in inches and points.
 CELL_WIDTH = 0.34
+HOUR_CELL_WIDTH = 0.13  # 24 columns per block on the card by solar hour
+HOUR_TICK_STEP = 6  # a tick label every 6 solar hours
 CELL_HEIGHT = 0.38
 LABEL_WIDTH = 4.5
 BAR_WIDTH = 4.0  # colour bars: width, gap between two, offset of the first from the cells
@@ -76,94 +83,140 @@ def improvement_cmap():
     return cmap
 
 
-def column_values(field, days):
-    """One row of the card: a (window, day) field in the order of the columns."""
+def day_blocks(days):
+    """Columns of compare_scorecard.pdf: per region the day and the night window, one column
+    per forecast day. A block is (sub-header, [selection of a column], [tick label])."""
+    blocks = []
+    for region, _ in REGIONS:
+        for time, time_label in TIMES:
+            columns = [{"window": f"{region}_{time}", "day": day} for day in days]
+            blocks.append((time_label, columns, [str(day) for day in days]))
+    return blocks
+
+
+def hour_blocks(days, hours):
+    """Columns of compare_scorecard_solar.pdf: per region the first and the last forecast day,
+    one column per local solar hour."""
+    blocks = []
+    for region, _ in REGIONS:
+        for day in (days[0], days[-1]):
+            columns = [{"window": region, "day": day, "group": f"solar_hour_{hour:02d}"} for hour in hours]
+            tick_labels = [str(hour) if hour % HOUR_TICK_STEP == 0 else "" for hour in hours]
+            blocks.append((f"Day {day}", columns, tick_labels))
+    return blocks
+
+
+def column_values(field, blocks):
+    """One row of the card: the field at every column, in the order of the columns."""
     values = []
-    for window in CARD_WINDOWS:
-        for day in days:
-            values.append(float(field.sel(window=window, day=day)))
+    for _, columns, _ in blocks:
+        for column in columns:
+            values.append(float(field.sel(column)))
     return np.array(values)
 
 
-def card_rows(daily, reference, arms, labels, baselines, days):
-    """The two blocks: (block title, [(group title, scale, [(label, values, box_starts)])]),
-    box_starts the columns the dashed boxes start at (first_below), None for no box."""
+def spans_below(field, blocks, limit, to_block_end):
+    """The dashed boxes of a row, as column spans (start, end): where the field is below limit.
+    to_block_end: one box per block, from the first column below the limit to the end of the
+    block (forecast days on the x axis); else one box per column below the limit."""
+    spans = []
+    offset = 0
+    for _, columns, _ in blocks:
+        for index, column in enumerate(columns):
+            if float(field.sel(column)) < limit:
+                if to_block_end:
+                    spans.append((offset + index, offset + len(columns)))
+                    break
+                spans.append((offset + index, offset + index + 1))
+        offset += len(columns)
+    return spans
+
+
+def card_rows(scores, reference, arms, labels, baselines, blocks, to_block_end):
+    """The two blocks of rows: (block title, [(group title, scale, [(label, values, spans)])]),
+    spans the dashed boxes of the row (spans_below), empty for the RMSE and bias rows."""
     others = [arm for arm in arms if arm != reference]
-    base = daily.sel(arm=reference)
+    base = scores.sel(arm=reference)
     rmse_rows, bias_rows, acc_rows = [], [], []
     for arm in others:
-        scores = daily.sel(arm=arm)
-        rmse_gain = 100.0 * (base["rmse"] - scores["rmse"]) / base["rmse"]
-        bias_gain = abs(base["bias"]) - abs(scores["bias"])
-        acc_gain = scores["acc"] - base["acc"]
-        acc_starts = first_below(scores["acc"], days, ACC_LIMIT)
-        rmse_rows.append((labels[arm], column_values(rmse_gain, days), None))
-        bias_rows.append((labels[arm], column_values(bias_gain, days), None))
-        acc_rows.append((labels[arm], column_values(acc_gain, days), acc_starts))
-    blocks = []
+        arm_scores = scores.sel(arm=arm)
+        rmse_gain = 100.0 * (base["rmse"] - arm_scores["rmse"]) / base["rmse"]
+        bias_gain = abs(base["bias"]) - abs(arm_scores["bias"])
+        acc_gain = arm_scores["acc"] - base["acc"]
+        acc_spans = spans_below(arm_scores["acc"], blocks, ACC_LIMIT, to_block_end)
+        rmse_rows.append((labels[arm], column_values(rmse_gain, blocks), []))
+        bias_rows.append((labels[arm], column_values(bias_gain, blocks), []))
+        acc_rows.append((labels[arm], column_values(acc_gain, blocks), acc_spans))
+    card = []
     if others:
         reference_groups = [
             ("RMSE reduction [%]", "rmse", rmse_rows),
             ("|Bias| reduction [K]", "bias", bias_rows),
             ("ACC gain", "acc", acc_rows),
         ]
-        blocks.append(("Scores", reference_groups))
+        card.append(("Scores", reference_groups))
 
     baseline_groups = []
     for baseline in baselines:
         rows = []
         for arm in arms:
-            skill = daily["skill"].sel(arm=arm, baseline=baseline)
-            skill_starts = first_below(skill, days, SKILL_LIMIT)
-            rows.append((labels[arm], column_values(100.0 * skill, days), skill_starts))
+            skill = scores["skill"].sel(arm=arm, baseline=baseline)
+            skill_spans = spans_below(skill, blocks, SKILL_LIMIT, to_block_end)
+            rows.append((labels[arm], column_values(100.0 * skill, blocks), skill_spans))
         title = f"Skill vs {BASELINE_LABELS.get(baseline, baseline)} [%]"
         baseline_groups.append((title, "skill", rows))
-    blocks.append(("Skill scores", baseline_groups))
-    return blocks
-
-
-def first_below(field, days, limit):
-    """Per block of columns (window), the first column from which the (window, day) field is
-    below limit, or None."""
-    starts = []
-    for block_index, window in enumerate(CARD_WINDOWS):
-        start = None
-        for day_index, day in enumerate(days):
-            value = float(field.sel(window=window, day=day))
-            if value < limit:
-                start = block_index * len(days) + day_index
-                break
-        starts.append(start)
-    return starts
+    card.append(("Skill scores", baseline_groups))
+    return card
 
 
 def draw_scorecard(daily, reference, arms, labels, baselines, path):
     """compare_scorecard.pdf from the scores by forecast day of the card's windows (group all):
-    daily (arm, window, day[, baseline])."""
+    daily (arm, window, day[, baseline]). A box runs from the first day below its limit on."""
     days = [int(day) for day in daily["day"].values]
-    block_size = len(days)
-    n_columns = len(CARD_WINDOWS) * block_size
-    blocks = card_rows(daily, reference, arms, labels, baselines, days)
+    blocks = day_blocks(days)
+    draw_card(daily, reference, arms, labels, baselines, blocks, True, "Forecast day", CELL_WIDTH, path)
+
+
+def draw_solar_scorecard(solar, reference, arms, labels, baselines, days, path):
+    """compare_scorecard_solar.pdf from the scores by local solar hour and forecast day of the
+    Koeppen-Geiger groups: solar (arm, group = solar_hour_<hh>, window, day[, baseline]), on the
+    first and the last of days. A box marks each hour below its limit."""
+    hours = []
+    for group in solar["group"].values:
+        hours.append(int(str(group).rsplit("_", 1)[1]))
+    blocks = hour_blocks(days, sorted(hours))
+    draw_card(solar, reference, arms, labels, baselines, blocks, False, "Local solar hour", HOUR_CELL_WIDTH, path)
+
+
+def draw_card(scores, reference, arms, labels, baselines, blocks, to_block_end, xlabel, cell_width, path):
+    """A score card: the columns of blocks (day_blocks, hour_blocks) under the regions, the rows
+    of card_rows, the colour bars under it."""
+    card = card_rows(scores, reference, arms, labels, baselines, blocks, to_block_end)
+    blocks_per_region = len(blocks) // len(REGIONS)
+    block_edges = [0]
+    for _, columns, _ in blocks:
+        block_edges.append(block_edges[-1] + len(columns))
+    n_columns = block_edges[-1]
 
     # Row layout: two rows of space before a block (its title), one before a group (its title).
     n_rows = 0
-    for _, groups in blocks:
+    for _, groups in card:
         n_rows += 2
         for _, _, rows in groups:
             n_rows += len(rows) + 1
     head = 1.3  # inches for the two header lines
-    foot = 2.6  # inches for the day axis and the colour bars
+    foot = 2.6  # inches for the x axis and the colour bars
     used_scales = []
-    for _, groups in blocks:
+    for _, groups in card:
         for _, scale, _ in groups:
             if scale not in used_scales:
                 used_scales.append(scale)
     bars_width = BAR_OFFSET + len(used_scales) * (BAR_WIDTH + BAR_GAP)
-    width = LABEL_WIDTH + max(n_columns * CELL_WIDTH + 0.4, bars_width)
+    width = LABEL_WIDTH + max(n_columns * cell_width + 0.4, bars_width)
     height = head + n_rows * CELL_HEIGHT + foot
     fig = plt.figure(figsize=(width, height))
     left = LABEL_WIDTH / width
-    plot_width = n_columns * CELL_WIDTH / width
+    plot_width = n_columns * cell_width / width
     top = 1.0 - head / height
     row_height = CELL_HEIGHT / height
 
@@ -172,17 +225,18 @@ def draw_scorecard(daily, reference, arms, labels, baselines, path):
     header_ax.set_ylim(0, 2)
     header_ax.axis("off")
     for region_index, (_, region_label) in enumerate(REGIONS):
-        start = region_index * len(TIMES) * block_size
-        middle = start + len(TIMES) * block_size / 2
+        first = region_index * blocks_per_region
+        middle = (block_edges[first] + block_edges[first + blocks_per_region]) / 2
         header_ax.text(middle, 1.45, region_label, ha="center", va="center", fontsize=FONT_REGION, weight="bold")
-        for time_index, (_, time_label) in enumerate(TIMES):
-            block_start = start + time_index * block_size
-            header_ax.text(block_start + block_size / 2, 0.4, time_label, ha="center", va="center", fontsize=FONT_TIME)
+    for block_index, (sub_header, _, _) in enumerate(blocks):
+        middle = (block_edges[block_index] + block_edges[block_index + 1]) / 2
+        header_ax.text(middle, 0.4, sub_header, ha="center", va="center", fontsize=FONT_TIME)
 
     cmap = improvement_cmap()
+    line_scale = min(1.0, cell_width / CELL_WIDTH + 0.2)  # the box lines, thinner on narrow cells
     row_start = 0
     last_ax = None
-    for block_title, groups in blocks:
+    for block_title, groups in card:
         fig.text(
             0.1 / width,
             top - (row_start + 1.0) * row_height,
@@ -205,33 +259,13 @@ def draw_scorecard(daily, reference, arms, labels, baselines, path):
             )
             ax.set_xlim(0, n_columns)
             ax.set_ylim(len(rows), 0)
-            for boundary in range(0, n_columns + 1, block_size):
-                is_region = boundary % (len(TIMES) * block_size) == 0
+            for edge_index, boundary in enumerate(block_edges):
+                is_region = edge_index % blocks_per_region == 0
                 color = "#3d3d3d" if is_region else "#9a9a9a"
                 ax.axvline(boundary, color=color, lw=2.0 if is_region else 1.0)
-            for row_index, (_, _, box_starts) in enumerate(rows):
-                if box_starts is None:
-                    continue
-                for block_index, start in enumerate(box_starts):
-                    if start is None:
-                        continue
-                    end = (block_index + 1) * block_size
-                    corner = (start + 0.08, row_index + 0.1)
-                    box_width = end - start - 0.16
-                    # a white line under a dark dashed one: visible on dark and on light cells
-                    under = plt.Rectangle(corner, box_width, 0.8, fill=False, edgecolor="white", lw=4.0, zorder=3)
-                    box = plt.Rectangle(
-                        corner,
-                        box_width,
-                        0.8,
-                        fill=False,
-                        edgecolor="#1a1a1a",
-                        lw=2.0,
-                        linestyle=(0, (3, 2)),
-                        zorder=4,
-                    )
-                    ax.add_patch(under)
-                    ax.add_patch(box)
+            for row_index, (_, _, spans) in enumerate(rows):
+                for start, end in spans:
+                    draw_box(ax, start, end, row_index, line_scale)
             ax.set_xticks([])
             ax.set_yticks(np.arange(len(rows)) + 0.5)
             ax.set_yticklabels([label for label, _, _ in rows])
@@ -242,13 +276,12 @@ def draw_scorecard(daily, reference, arms, labels, baselines, path):
             row_start += len(rows) + 1
             last_ax = ax
 
-    day_labels = []
-    for _ in CARD_WINDOWS:
-        for day in days:
-            day_labels.append(str(day))
+    tick_labels = []
+    for _, _, block_ticks in blocks:
+        tick_labels += block_ticks
     last_ax.set_xticks(np.arange(n_columns) + 0.5)
-    last_ax.set_xticklabels(day_labels, fontsize=FONT_DAY)
-    last_ax.set_xlabel("Forecast day", fontsize=FONT_LABEL)
+    last_ax.set_xticklabels(tick_labels, fontsize=FONT_DAY)
+    last_ax.set_xlabel(xlabel, fontsize=FONT_LABEL)
 
     # The colour bars side by side under the card, red (worse) left, blue (better) right.
     for index, scale in enumerate(used_scales):
@@ -271,3 +304,18 @@ def draw_scorecard(daily, reference, arms, labels, baselines, path):
         )
     fig.savefig(path, bbox_inches="tight")
     plt.close(fig)
+
+
+def draw_box(ax, start, end, row_index, line_scale):
+    """A dashed box over the columns [start, end) of a row: a white line under a dark dashed
+    one, visible on dark and on light cells. line_scale thins the lines on narrow cells."""
+    corner = (start + 0.08, row_index + 0.1)
+    box_width = end - start - 0.16
+    under_width = 4.0 * line_scale
+    dash_width = 2.0 * line_scale
+    under = plt.Rectangle(corner, box_width, 0.8, fill=False, edgecolor="white", lw=under_width, zorder=3)
+    box = plt.Rectangle(
+        corner, box_width, 0.8, fill=False, edgecolor="#1a1a1a", lw=dash_width, linestyle=(0, (3, 2)), zorder=4
+    )
+    ax.add_patch(under)
+    ax.add_patch(box)
