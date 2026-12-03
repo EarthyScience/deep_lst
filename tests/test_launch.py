@@ -623,6 +623,18 @@ def test_compare_passes_its_block_and_its_reference(compare_paths):
     assert [job.name for job in masked] == [f"cinit_dev_old_run_{JUL_AUG}"]  # the plain forecast is the arm now
 
 
+def test_compare_passes_the_labels_of_the_arms(compare_paths):
+    existing_run(compare_paths, "old_run")
+    labels = {"old_run": "A", "old_run/soil_persist": "soil held"}
+    campaign = compare_campaign(labels=labels)
+
+    jobs, _ = launch.plan_campaign(campaign, ("infer", "evaluate", "compare"), False, compare_paths, "dev")
+
+    compare = jobs[-1]
+    passed = compare.command[compare.command.index("--labels") + 1 :]
+    assert passed == ["old_run=A", "old_run/soil_persist=soil held"]
+
+
 def test_compare_needs_a_verified_reference_and_two_arms(compare_paths):
     existing_run(compare_paths, "old_run")
     jobs, skipped = launch.plan_campaign(compare_campaign(), ("compare",), False, compare_paths, "dev")
@@ -642,6 +654,8 @@ def test_compare_needs_a_verified_reference_and_two_arms(compare_paths):
         ({"metrics": ["crps"]}, "compare.metrics"),
         ({"group_by": ["valid_month"]}, "compare.group_by"),
         ({"order": ["old_run"]}, "unknown keys"),
+        ({"labels": ["plain"]}, "compare.labels must map"),
+        ({"labels": {"old_run/no_such_variant": "x"}}, "no arms of the campaign"),
     ],
 )
 def test_malformed_compare_block_is_refused(compare_paths, compare, message):

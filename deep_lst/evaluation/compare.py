@@ -22,9 +22,14 @@ Writes to results/campaigns/<campaign>/<eval_name>/:
     compare.pdf                rows metrics, columns windows, x lead hour, a line per arm
     compare_<grouping>.pdf     the same per init hour or init month (window "all"); by solar hour
                                the x axis is the local solar hour, one column per forecast day
+    compare_scorecard.pdf      the score card (deep_lst/evaluation/scorecard.py): Koeppen-Geiger
+                               group by day and by night, forecast day; written when the
+                               reference is verified on the windows kg_<group>_<day|night>
+    compare_scorecard_<metric>.tex  its numbers: the arms by these windows and forecast day
 
 Run: python -m deep_lst.evaluation.compare --campaign <c> --eval_name <e> \\
-         --arms <reference> <run>/<variant> ... [--metrics rmse acc] [--group_by init_hour]
+         --arms <reference> <run>/<variant> ... [--metrics rmse acc] [--group_by init_hour] \\
+         [--labels <arm>=<label> ...]
 """
 
 import argparse
@@ -39,6 +44,7 @@ from deep_lst.utils.io import ExperimentPaths, split_arm
 from .derive import MOMENT_NAMES, anomaly_scores, day_labels
 from .masks import KG_GROUPS, WINDOW_LABELS
 from .plots import BASELINE_LABELS, apply_print_style
+from .scorecard import CARD_WINDOWS, draw_scorecard
 from .tables import SHORT_BASELINE_LABELS, _emit_latex
 from .verif_cell import REFERENCES
 
@@ -171,9 +177,11 @@ def arm_scores(verif_dir, windows, groupings, baselines):
     return hourly, daily
 
 
-def arm_label(arm, arms):
-    """The short name of an arm in the table and figure: the variant, or the run where the arms
-    are of several runs."""
+def arm_label(arm, arms, labels=None):
+    """The short name of an arm in the tables and figures: its label from the campaign, else the
+    variant, or the run where the arms are of several runs."""
+    if labels and arm in labels:
+        return labels[arm]
     runs = {split_arm(other)[0] for other in arms}
     run, variant = split_arm(arm)
     if len(runs) == 1:
@@ -223,10 +231,10 @@ def write_csv(path, daily, reference, metrics, baselines, days):
                         writer.writerow(values)
 
 
-def write_tex(out_dir, daily, reference, arms, metrics, baselines, days):
-    """compare_<metric>.tex: the arms by window (group all) and forecast day; every arm but the
+def write_tex(out_dir, daily, reference, arms, metrics, baselines, days, labels=None, stem="compare"):
+    """<stem>_<metric>.tex: the arms by window (group all) and forecast day; every arm but the
     reference with its difference to the reference in brackets."""
-    reference_label = arm_label(reference, arms).replace("_", r"\_")
+    reference_label = arm_label(reference, arms, labels).replace("_", r"\_")
     for name, metric, baseline in metric_rows(metrics, baselines):
         rows = []
         for window in daily["window"].values:
@@ -237,7 +245,7 @@ def write_tex(out_dir, daily, reference, arms, metrics, baselines, days):
                     value = float(pick(daily.sel(arm=arm, group="all", window=window, day=day), metric, baseline))
                     base = float(pick(daily.sel(arm=reference, group="all", window=window, day=day), metric, baseline))
                     values.append((value, None if arm == reference else value - base))
-                rows.append((group, arm_label(arm, arms).replace("_", r"\_"), values))
+                rows.append((group, arm_label(arm, arms, labels).replace("_", r"\_"), values))
 
         def cells(values):
             return [f"{value:.2f}" if delta is None else f"{value:.2f} ({delta:+.2f})" for value, delta in values]
@@ -248,10 +256,10 @@ def write_tex(out_dir, daily, reference, arms, metrics, baselines, days):
             f"{title} by forecast day, every arm on the samples of the reference ({reference_label}); "
             "in brackets the difference to it."
         )
-        _emit_latex(out_dir / f"compare_{name}.tex", "l" + "r" * len(days), header, rows, caption, cells)
+        _emit_latex(out_dir / f"{stem}_{name}.tex", "l" + "r" * len(days), header, rows, caption, cells)
 
 
-def draw_panels(fields, columns, x, xlabel, reference, arms, metrics, baselines, path):
+def draw_panels(fields, columns, x, xlabel, reference, arms, metrics, baselines, path, labels=None):
     """Rows metrics, one column per entry of `columns` ((title, selection)), a line per arm."""
     rows = metric_rows(metrics, baselines)
     fig, axes = plt.subplots(len(rows), len(columns), figsize=(4.2 * len(columns), 3.0 * len(rows)), squeeze=False)
@@ -262,7 +270,7 @@ def draw_panels(fields, columns, x, xlabel, reference, arms, metrics, baselines,
                 values = pick(fields.sel(arm=arm, **selection), metric, baseline)
                 color = REFERENCE_COLOR if arm == reference else ARM_COLORS[index % len(ARM_COLORS)]
                 width = 2.0 if arm == reference else 1.4
-                ax.plot(x, values, color=color, lw=width, label=arm_label(arm, arms))
+                ax.plot(x, values, color=color, lw=width, label=arm_label(arm, arms, labels))
             if metric in ("bias", "skill"):
                 ax.axhline(0.0, color="#c3c2b7", lw=0.6)
             if row == 0:
@@ -287,10 +295,15 @@ def main():
     parser.add_argument("--windows", nargs="+", default=None, help="verified windows; default: the plain and KG ones")
     parser.add_argument("--days", nargs="+", type=int, default=None, help="forecast days of the table; default all")
     parser.add_argument("--group_by", nargs="*", choices=GROUPINGS, default=[], help="groupings besides all inits")
+    parser.add_argument("--labels", nargs="*", default=[], help="<arm>=<label>: names of arms in tables and figures")
     parser.add_argument("--version", default="version_0")
     args = parser.parse_args()
     apply_print_style()
 
+    labels = {}
+    for entry in args.labels:
+        arm, label = entry.split("=", 1)
+        labels[arm] = label
     paths = ExperimentPaths()
     reference = args.arms[0]
     out_dir = paths.campaign_dir(args.campaign, args.eval_name)
@@ -302,8 +315,9 @@ def main():
     if unverified:
         raise ValueError(f"windows {unverified} are not verified on {args.eval_name}; verified are {verified}")
     baselines = [str(baseline) for baseline in reference_by_init["baseline"].values]
+    with_card = all(window in verified for window in CARD_WINDOWS)
 
-    hourly, daily, arms = [], [], []
+    hourly, daily, card, arms = [], [], [], []
     for arm in args.arms:
         verif_dir = arm_verif_dir(paths, args.campaign, args.eval_name, arm, reference, args.version)
         missing = [name for name in VERIF_FILES if not (verif_dir / name).exists()]
@@ -314,9 +328,14 @@ def main():
                 raise FileNotFoundError(f"the reference {arm} has no {missing} in {verif_dir}")
             print(f"MISSING {arm}: no {missing} in {verif_dir}; left out")
             continue
-        arm_hourly, arm_daily = arm_scores(verif_dir, windows, args.group_by, baselines)
-        hourly.append(arm_hourly)
-        daily.append(arm_daily)
+        read_windows = list(windows)
+        if with_card:
+            read_windows += [window for window in CARD_WINDOWS if window not in windows]
+        arm_hourly, arm_daily = arm_scores(verif_dir, read_windows, args.group_by, baselines)
+        hourly.append(arm_hourly.sel(window=windows))
+        daily.append(arm_daily.sel(window=windows))
+        if with_card:
+            card.append(arm_daily.sel(group="all", window=list(CARD_WINDOWS)))
         arms.append(arm)
     hourly = xr.concat(hourly, dim="arm").assign_coords(arm=arms)
     daily = xr.concat(daily, dim="arm").assign_coords(arm=arms)
@@ -330,12 +349,21 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     hourly.to_netcdf(out_dir / "compare.nc")
     write_csv(out_dir / "compare.csv", daily, reference, args.metrics, baselines, days)
-    write_tex(out_dir, daily, reference, arms, args.metrics, baselines, days)
+    write_tex(out_dir, daily, reference, arms, args.metrics, baselines, days, labels)
+    if with_card:
+        card = xr.concat(card, dim="arm").assign_coords(arm=arms)
+        card_labels = {arm: arm_label(arm, arms, labels) for arm in arms}
+        draw_scorecard(card, reference, arms, card_labels, baselines, out_dir / "compare_scorecard.pdf")
+        card_tex = card.expand_dims(group=["all"])  # the layout write_tex reads
+        write_tex(out_dir, card_tex, reference, arms, args.metrics, baselines, days, labels, stem="compare_scorecard")
+    else:
+        print(f"no score card: the reference is not verified on {list(CARD_WINDOWS)}")
     leads = hourly["lead"].values
     columns = [
         (WINDOW_LABELS.get(window, window.capitalize()), {"group": "all", "window": window}) for window in windows
     ]
-    draw_panels(hourly, columns, leads, "Lead [h]", reference, arms, args.metrics, baselines, out_dir / "compare.pdf")
+    path = out_dir / "compare.pdf"
+    draw_panels(hourly, columns, leads, "Lead [h]", reference, arms, args.metrics, baselines, path, labels)
     for grouping in args.group_by:
         if grouping == "solar_hour":
             groups = [str(group) for group in daily["group"].values if str(group).startswith("solar_hour_")]
@@ -343,12 +371,14 @@ def main():
             columns = [(f"Day {day}", {"day": day}) for day in days]
             hours = [int(group.rsplit("_", 1)[1]) for group in groups]
             path = out_dir / "compare_solar_hour.pdf"
-            draw_panels(solar, columns, hours, "Local solar hour", reference, arms, args.metrics, baselines, path)
+            draw_panels(
+                solar, columns, hours, "Local solar hour", reference, arms, args.metrics, baselines, path, labels
+            )
             continue
         groups = [str(group) for group in hourly["group"].values if str(group).startswith(grouping)]
         columns = [(group.replace("_", " ").capitalize(), {"group": group, "window": "all"}) for group in groups]
         path = out_dir / f"compare_{grouping}.pdf"
-        draw_panels(hourly, columns, leads, "Lead [h]", reference, arms, args.metrics, baselines, path)
+        draw_panels(hourly, columns, leads, "Lead [h]", reference, arms, args.metrics, baselines, path, labels)
     print(f"Wrote {out_dir}")
 
 

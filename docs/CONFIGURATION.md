@@ -711,6 +711,7 @@ Every key of the block `compare` is optional:
 | `windows` | `all`, `day`, `night` and the Koeppen-Geiger groups, as far as verified | windows of the verification (`verification.windows` of the evaluation set) |
 | `days` | every forecast day | the forecast days of the table |
 | `group_by` | none | scores also per `init_hour`, `init_month` (of the init) or `solar_hour` (local solar hour of the valid time, by forecast day, windows `all` and the Koeppen-Geiger groups only), besides all inits |
+| `labels` | the variant, or the run where the arms are of several runs | names of the arms in the tables and figures, `{<arm>: <label>}` |
 
 The scores pool the sums of the verification over the inits of a group and over the leads of a
 forecast day before they are formed; a correlation comes from the pooled moments. The outputs,
@@ -720,6 +721,16 @@ day, each score with its difference to the reference, the count and the coverage
 hour, a column per window), `compare_<grouping>.pdf` (the same per group), `compare.nc` (the
 scores by lead hour), and `arms/<arm>/verif/` (the verification of every arm but the
 reference). `conf/campaign/v18_soil_jul_aug.yaml` is an example.
+
+When the reference is verified on the windows `kg_<group>_<day|night>` (day: local solar hour
+10-15, night: 22-03), compare also draws the score card `compare_scorecard.pdf`
+(`deep_lst/evaluation/scorecard.py`) and writes its numbers to `compare_scorecard_<score>.tex`.
+Its columns are the Koeppen-Geiger groups, each by day and by night, and the forecast days. The
+first block of rows holds every other arm against the reference (RMSE reduction in %, |bias|
+reduction in K, ACC gain), the second every arm against each baseline (skill in %). Every value
+is signed so that positive is better: blue = better, red = worse, on bins that are fixed for
+every campaign. A dashed box marks the days from which the arm is no longer skilful: in the ACC
+rows from the day its ACC is below 0.5, in a skill row from the day that skill is below 0.
 
 ### 8.3 `conf/slurm/`
 

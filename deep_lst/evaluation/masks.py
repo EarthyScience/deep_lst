@@ -67,6 +67,9 @@ WINDOW_LABELS = {
     "gap_gt72": "Gap > 72 h",
 }
 WINDOW_LABELS.update({f"green_d{k}": f"Greenness {(k - 1) * 10}-{k * 10}%" for k in range(1, 11)})
+for kg_group in KG_GROUPS:
+    for tod_name in ("day", "night"):
+        WINDOW_LABELS[f"{kg_group}_{tod_name}"] = f"{WINDOW_LABELS[kg_group]}, {tod_name}"
 WINDOW_LABELS["fvc_d1"] = "FVC bare"
 WINDOW_LABELS.update({f"fvc_d{fvc_class}": f"FVC class {fvc_class}" for fvc_class in range(2, 11)})
 

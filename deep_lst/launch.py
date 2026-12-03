@@ -70,6 +70,7 @@ the runs:
       windows: [all, day, night, kg_arid, kg_tropical, kg_temperate]
       days: [1, 3, 6]                  # forecast days of the table
       group_by: [init_hour, init_month, solar_hour]
+      labels: {<arm>: <label>}         # names of arms in the tables and figures
 
 An arm of a campaign is the plain forecast of a run, <run>, or a variant, <run>/<variant>.
 
@@ -108,7 +109,7 @@ VERSION = "version_0"  # a launched run is the first version of its folder
 STAGES = ("train", "finetune", "infer", "evaluate", "analyse", "compare")
 TRAINING_STAGES = ("train", "finetune")  # the stages that make a run folder
 CAMPAIGN_KEYS = ("stages", "runs", "evals", "seeds", "slurm", "evaluate", "analyses", "variants", "compare")
-COMPARE_KEYS = ("reference", "metrics", "windows", "days", "group_by")  # the compare block of a campaign
+COMPARE_KEYS = ("reference", "metrics", "windows", "days", "group_by", "labels")  # the compare block of a campaign
 VARIANT_KEYS = ("overrides", "init_fill")  # what a variant may change in the inference
 INIT_FILLS = ("none", "gated", "always")
 INFER_PROFILE = "gpu_infer"
@@ -233,6 +234,8 @@ def check_compare(block, source="the campaign"):
         wrong = [value for value in block.get(key, []) if value not in known]
         if wrong:
             raise ValueError(f"{source}: compare.{key} {wrong} unknown; known are {list(known)}")
+    if not isinstance(block.get("labels", {}), dict):
+        raise ValueError(f"{source}: compare.labels must map an arm to its label")
 
 
 def experiment_path(name):
@@ -614,6 +617,10 @@ def plan_compare(name, campaign, eval_name, runs, planned, overwrite, paths):
         raise ValueError(f"{what}: the reference {reference} is no arm of the campaign; the arms are {arms}")
     if len(arms) < 2:
         return [], [f"{what}: fewer than two arms ({arms})"]
+    labels = block.get("labels", {})
+    unknown_labels = [arm for arm in labels if arm not in arms]
+    if unknown_labels:
+        raise ValueError(f"{what}: compare.labels names {unknown_labels}, no arms of the campaign; the arms are {arms}")
 
     reference_run, reference_variant = split_arm(reference)
     reference_label = forecast_label(reference_run, eval_name, reference_variant)
@@ -675,6 +682,8 @@ def plan_compare(name, campaign, eval_name, runs, planned, overwrite, paths):
     for key in ("metrics", "windows", "group_by", "days"):
         if key in block:
             command += [f"--{key}", *[str(value) for value in block[key]]]
+    if labels:
+        command += ["--labels", *[f"{arm}={label}" for arm, label in labels.items()]]
     after = reference_verify + [job.name for job in jobs]
     jobs.append(Job(f"compare_{name}_{eval_name}", "compare", COMPARE_PROFILE, command, after))
     return jobs, skipped

@@ -7,6 +7,9 @@ Covered, on synthetic verification files:
   - ACC and R2 come from the summed moments
   - an arm with the reference's files differs from it by exactly 0, its coverage is 1
   - compare writes its table, csv and figures; an arm without files is left out
+  - the score card and its tables are written when the card's windows are verified, with the
+    labels of the campaign; a box starts at the first day below its limit, in the ACC rows
+    (ACC_LIMIT) and the skill rows (SKILL_LIMIT) only
   - the mask: an arm keeps its forecast only where the reference has one
 """
 
@@ -22,11 +25,12 @@ import xarray as xr
 from deep_lst.evaluation import compare
 from deep_lst.evaluation.common import mask_to_arm
 from deep_lst.evaluation.derive import MOMENT_NAMES, anomaly_scores, day_labels, pooled_mean
+from deep_lst.evaluation.scorecard import ACC_LIMIT, CARD_WINDOWS, SKILL_LIMIT, card_rows, first_below
 from deep_lst.utils.io import ExperimentPaths
 
 INITS = pd.date_range("2024-07-25", periods=16, freq="12h")  # two months, 00 and 12 UTC
 LEADS = np.arange(1, 49)
-WINDOWS = ["all", "day", "night", "kg_arid", "kg_tropical", "kg_temperate"]
+WINDOWS = ["all", "day", "night", "kg_arid", "kg_tropical", "kg_temperate", *CARD_WINDOWS]
 BASELINES = ["clim_smooth", "persistence"]
 EVAL = "eval_mtg_new_val_jul_aug"
 REFERENCE = "ref_run"
@@ -143,6 +147,74 @@ def test_compare_writes_the_table_and_the_figures(tmp_path, monkeypatch):
     assert all(float(row["coverage"]) == 1.0 for row in same)
     other = [row for row in rows if row["arm"] == f"{REFERENCE}/other" and row["group"] == "all"]
     assert any(float(row["rmse_delta"]) != 0.0 for row in other)
+
+
+def test_compare_draws_the_score_card_with_the_labels(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    paths = ExperimentPaths()
+    write_verif(paths.results_dir(REFERENCE, "version_0", EVAL) / "verif", seed=0)
+    write_verif(paths.arm_dir("dev", EVAL, f"{REFERENCE}/other") / "verif", seed=1)
+    arms = [REFERENCE, f"{REFERENCE}/other"]
+    argv = compare_args(arms) + ["--labels", f"{REFERENCE}/other=arm B"]
+    monkeypatch.setattr(sys, "argv", argv)
+
+    compare.main()
+
+    out = paths.campaign_dir("dev", EVAL)
+    assert (out / "compare_scorecard.pdf").exists()
+    table = (out / "compare_scorecard_rmse.tex").read_text()
+    assert "Arid, day" in table and "Temperate, night" in table
+    assert "arm B" in table and "other" not in table  # the label replaces the variant
+    assert "arm B" in (out / "compare_rmse.tex").read_text()  # in the plain tables too
+
+
+def test_box_starts_at_the_first_day_below_the_limit():
+    days = [1, 2, 3]
+    acc = np.full((len(CARD_WINDOWS), len(days)), ACC_LIMIT + 0.1)
+    acc[0, 1] = ACC_LIMIT - 0.1  # first window: below from day 2 on
+    acc[0, 2] = ACC_LIMIT + 0.2  # a later recovery does not end the box
+    acc[3, 2] = ACC_LIMIT - 0.01  # fourth window: day 3 only
+    field = xr.DataArray(acc, dims=("window", "day"), coords={"window": list(CARD_WINDOWS), "day": days})
+
+    starts = first_below(field, days, ACC_LIMIT)
+
+    assert starts == [1, None, None, 3 * len(days) + 2, None, None]
+
+
+def test_boxes_only_in_the_acc_and_skill_rows():
+    days = [1, 2]
+    arms = ["ref", "b"]
+    shape = (len(arms), len(CARD_WINDOWS), len(days))
+    coords = {"arm": arms, "window": list(CARD_WINDOWS), "day": days}
+    dims = ("arm", "window", "day")
+    acc = np.full(shape, ACC_LIMIT - 0.1)  # every arm below the ACC limit from day 1 on
+    skill = np.full((len(BASELINES),) + shape, 0.2)
+    skill[0, 1, 0, 1] = SKILL_LIMIT - 0.1  # arm b against the first baseline: below on day 2
+    daily = xr.Dataset(
+        {
+            "rmse": (dims, np.ones(shape)),
+            "bias": (dims, np.zeros(shape)),
+            "acc": (dims, acc),
+            "skill": (("baseline",) + dims, skill),
+        },
+        coords=coords | {"baseline": BASELINES},
+    )
+    labels = {"ref": "Ref", "b": "B"}
+
+    blocks = card_rows(daily, "ref", arms, labels, BASELINES, days)
+
+    starts = {}
+    for _, groups in blocks:
+        for group_title, _, rows in groups:
+            for label, _, box_starts in rows:
+                starts[(group_title, label)] = box_starts
+    assert starts[("RMSE reduction [%]", "B")] is None
+    assert starts[("|Bias| reduction [K]", "B")] is None
+    assert starts[("ACC gain", "B")] == [0, 2, 4, 6, 8, 10]
+    skill_rows = [key for key in starts if key[0].startswith("Skill")]
+    first_baseline = skill_rows[0][0]
+    assert starts[(first_baseline, "B")] == [1, None, None, None, None, None]
+    assert starts[(first_baseline, "Ref")] == [None] * len(CARD_WINDOWS)
 
 
 def test_unverified_window_is_refused(tmp_path, monkeypatch):
