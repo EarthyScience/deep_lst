@@ -25,6 +25,10 @@ window:
 
 modality_ids: [era5, era5_land, seviri]
 
+# inputs changed relative to the init time of a sample (deep_lst/dataset/overrides.py);
+# empty: the stored inputs
+overrides: []
+
 splits:
   train:
     spatial: ${_spatial}

@@ -13,6 +13,14 @@ def _default_paths() -> dict:
     return OmegaConf.to_container(OmegaConf.load(CONF_DIR / "paths.yaml"), resolve=True)
 
 
+def eval_set_config(eval_name: str) -> dict | None:
+    """The eval set conf/eval/<eval_name>.yaml as a dict; None when there is no such file."""
+    path = CONF_DIR / "eval" / f"{eval_name}.yaml"
+    if not path.exists():
+        return None
+    return OmegaConf.to_container(OmegaConf.load(path), resolve=True)
+
+
 @cache
 def default_sources() -> dict:
     """The sources config of the product stores (conf/sources/product.yaml), {modality: block}."""
@@ -98,11 +106,16 @@ class ExperimentPaths:
 
     @staticmethod
     def baseline_spatial(eval_name: str) -> str:
-        """Spatial-selection name (indices_<name>.npz) whose baselines an eval name refers to:
-        train_<sel> -> <sel>; bare region labels -> eval_<region>; eval_* passes through.
-        A trailing init-stride token (_s3, _s7) names a thinned rerun of the same region
-        and shares its baselines."""
+        """Spatial-selection name (indices_<name>.npz) whose baselines, classes and init states
+        an eval name refers to: the selection of the eval set (splits.test.spatial of
+        conf/eval/<eval_name>.yaml), so that eval sets on one selection share its baselines.
+        A trailing init-stride token (_s3, _s7) names a thinned rerun of the same set.
+        An eval name without an eval file (results of other branches) keeps the rule by name:
+        train_<sel> -> <sel>; bare region labels -> eval_<region>; eval_* passes through."""
         eval_name = re.sub(r"_s\d+$", "", eval_name)
+        eval_set = eval_set_config(eval_name)
+        if eval_set is not None:
+            return eval_set["splits"]["test"]["spatial"]
         if eval_name.startswith("train_"):
             return eval_name.removeprefix("train_")
         return eval_name if eval_name.startswith("eval_") else f"eval_{eval_name}"
@@ -126,15 +139,24 @@ class ExperimentPaths:
         """
         return self.assets_root / "temporal" / f"time_indices_{split}.npz"
 
-    # --- results paths (separate from experiment dir, keyed by eval name) ---
+    # --- results paths ---
+    # A run's results lie in its own folder, keyed by eval name:
+    # experiments/<experiment>/<version>/results/<eval_name>/. A variant of the inference
+    # (other inputs, another init fill; deep_lst/launch.py) has a folder of the same layout,
+    # results/analyses/<variant>/<eval_name>/. results_root holds the output that belongs to
+    # no single run (exploration, analyses across runs).
 
     results_root: Path = field(default_factory=lambda: Path("./results"))
 
-    def results_dir(self, experiment: str, version: str, eval_name: str) -> Path:
-        return self.results_root / experiment / version / eval_name
+    def results_dir(self, experiment: str, version: str, eval_name: str, variant: str | None = None) -> Path:
+        """Results of a run on one eval set: forecast.zarr, verif, scores, tables, plots. With a
+        variant, the folder of that variant of the inference on the eval set."""
+        if variant is not None:
+            return self.analysis_dir(experiment, version, variant, eval_name)
+        return self.experiment_root / experiment / version / "results" / eval_name
 
-    def forecast_path(self, experiment: str, version: str, eval_name: str, suffix: str = "") -> Path:
-        path = self.results_dir(experiment, version, eval_name) / f"forecast{suffix}.zarr"
+    def forecast_path(self, experiment: str, version: str, eval_name: str, variant: str | None = None) -> Path:
+        path = self.results_dir(experiment, version, eval_name, variant) / "forecast.zarr"
         path.parent.mkdir(parents=True, exist_ok=True)
         return path
 
@@ -143,18 +165,41 @@ class ExperimentPaths:
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def verification_dir(self, experiment: str, version: str, eval_name: str, kind: str) -> Path:
+    def analysis_dir(self, experiment: str, version: str, analysis: str, eval_name: str) -> Path:
+        """Folder of one analysis of a run on one eval set (deep_lst/analyses/<analysis>): its own
+        forecast stores, products and figures. A variant of the inference lies in the same place
+        under its own name (results_dir). Not created here."""
+        return self.experiment_root / experiment / version / "results" / "analyses" / analysis / eval_name
+
+    def verification_dir(
+        self, experiment: str, version: str, eval_name: str, kind: str, variant: str | None = None
+    ) -> Path:
         """Climpred-verification artifacts next to the forecast store.
         kind: verif (raw mse+counts from the slurm scripts) | scores (derived ncs) | tables."""
-        d = self.results_dir(experiment, version, eval_name) / kind
+        d = self.results_dir(experiment, version, eval_name, variant) / kind
         d.mkdir(parents=True, exist_ok=True)
         return d
 
-    def tables_dir(self, experiment: str, version: str, kind: str) -> Path:
-        """Evaluation tables grouped by family: kind in {scores, fc_limits, validity}."""
-        d = self.results_root / "tables" / f"{experiment}_{version}" / kind
-        d.mkdir(parents=True, exist_ok=True)
-        return d
+    def campaign_dir(self, campaign: str, eval_name: str) -> Path:
+        """Folder of the stage compare of a campaign on one eval set: the comparison of its arms,
+        and in arms/<arm>/verif the verification of every arm but the reference on the samples
+        of the reference (deep_lst/evaluation/compare.py). Not created here."""
+        return self.results_root / "campaigns" / campaign / eval_name
+
+    def arm_dir(self, campaign: str, eval_name: str, arm: str) -> Path:
+        """Folder of one arm of a campaign (arm_name) in its comparison. Not created here."""
+        return self.campaign_dir(campaign, eval_name) / "arms" / arm
+
+
+def arm_name(run: str, variant: str | None = None) -> str:
+    """An arm of a campaign: the plain forecast of a run, <run>, or a variant, <run>/<variant>."""
+    return run if variant is None else f"{run}/{variant}"
+
+
+def split_arm(arm: str) -> tuple[str, str | None]:
+    """(run, variant) of an arm name; variant None for the plain forecast."""
+    run, _, variant = arm.partition("/")
+    return run, variant or None
 
 
 def stats_spatial(dataset_cfg: dict) -> str:

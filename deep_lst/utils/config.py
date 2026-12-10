@@ -3,12 +3,14 @@ import importlib
 
 import torch
 
+from deep_lst.dataset.overrides import check_overrides, observed_name, state_override_keys
 from deep_lst.lit_module import LitModelModule
 from deep_lst.utils.io import ExperimentPaths, default_sources
 
 MODEL_CLASSES = {
     "mlp": "MultiModalMLP",
     "transformer": "Transformer",
+    "patchtst": "PatchTST",
 }
 
 # Layout version of conf/train.yaml and of every config.yml written from it.
@@ -79,12 +81,16 @@ def split_views(config: dict) -> dict[str, dict]:
     split's selection keys (spatial, stats_spatial, anchor, temporal, ...) and one block per
     modality with stores / load / transform from `sources`, lookback / horizon from `window`
     and the role lists from `features`. The modalities come in the order of `sources`, which
-    fixes the channel order of the packed tensors.
+    fixes the channel order of the packed tensors. A config with `overrides` hands them to
+    every view (deep_lst/dataset/overrides.py); without them a view has no such key.
     """
     window = config["window"]
+    overrides = config.get("overrides") or []
     views = {}
     for split_name in SPLIT_NAMES:
         view = copy.deepcopy(config["splits"][split_name])
+        if overrides:
+            view["overrides"] = copy.deepcopy(overrides)
         for modality, source in config["sources"].items():
             modality_view = copy.deepcopy(source)
             modality_view.pop("increment_vars", None)  # statistics only (compute_statistics.py)
@@ -258,11 +264,14 @@ def experiment_name(config: dict, choices: dict) -> str:
 
 
 def validate_config(config: dict) -> None:
-    """Validate the objective and loader settings before any data is read."""
+    """Fail on an objective that the chosen data option cannot serve, on a lookback the
+    patched transformer cannot cut into patches, or on invalid loader settings, before any
+    data is read."""
     keys = get_keys_from_config(split_views(config)["train"])
     prognostic_keys = keys["prognostic_keys"]
     diagnostic_keys = keys["diagnostic_keys"]
     objective = config["objective"]
+    check_overrides(config)
 
     if objective["kind"] == "diagnostic":
         if prognostic_keys or not diagnostic_keys:
@@ -276,6 +285,16 @@ def validate_config(config: dict) -> None:
             raise ValueError(
                 f"objective.init_fill={objective['init_fill']} needs a diagnostic copy of every prognostic "
                 f"(data=full_joint); no diagnostic copy of {without_copy}"
+            )
+
+    model = config["model"]
+    if model["name"] == "patchtst":
+        lookback = config["window"]["lookback"]
+        patch_size = model["patch_size"]
+        if lookback % patch_size != 0:
+            raise ValueError(
+                f"model=patchtst needs a lookback that is a multiple of the patch size; got "
+                f"window.lookback={lookback}, model.patch_size={patch_size}"
             )
 
     training = config["training"]
@@ -341,18 +360,32 @@ def get_packing_keys(dataset_config: dict) -> dict:
       state_keys           prognostics THEN diagnostics  -> y_prog channels (prog-first)
       input_keys           all `inputs`                  -> X_dyn channels (step forcings)
       forcing_context_keys context_vars minus prognostics -> X_dyn_ctx channels (window)
+      observed_keys        only with a state override (overrides.STATE_MODES): the state
+                           keys, each changed state replaced by its unchanged channel
+                           <var>_observed               -> y_obs channels (stored observations)
     """
     base = get_keys_from_config(dataset_config)
     prognostic_keys = base["prognostic_keys"]
     context_pairs = get_context_var_pairs(dataset_config)
     forcing_context_keys = [pair for pair in context_pairs if pair not in prognostic_keys]
-    return {
-        "state_keys": prognostic_keys + base["diagnostic_keys"],
+    state_keys = prognostic_keys + base["diagnostic_keys"]
+    packing = {
+        "state_keys": state_keys,
         "input_keys": base["in_keys"],
         "forcing_context_keys": forcing_context_keys,
         "n_prognostic": len(prognostic_keys),
         "n_diagnostic": len(base["diagnostic_keys"]),
     }
+    changed_states = state_override_keys(dataset_config.get("overrides"))
+    if changed_states:
+        observed_keys = []
+        for modality, var in state_keys:
+            if (modality, var) in changed_states:
+                observed_keys.append((modality, observed_name(var)))
+            else:
+                observed_keys.append((modality, var))
+        packing["observed_keys"] = observed_keys
+    return packing
 
 
 def build_model(config: dict, dataset_config: dict, lookback: int, paths=None):

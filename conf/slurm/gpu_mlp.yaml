@@ -1,0 +1,15 @@
+# Training of the MLP on one GPU. The keys under sbatch are sbatch options.
+sbatch:
+  partition: gpu
+  gres: gpu:1
+  nodes: 1
+  cpus-per-task: 32
+  mem: 256G
+  time: "24:00:00"
+env:
+  OMP_NUM_THREADS: 1
+  MKL_NUM_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+  NUMEXPR_NUM_THREADS: 1
+  NCCL_DEBUG: INFO
+  TORCH_NCCL_BLOCKING_WAIT: 1

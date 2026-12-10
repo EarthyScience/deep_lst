@@ -1,0 +1,30 @@
+# @package _global_
+# Arm B720 of the patch series: the patched transformer with 30 days of history.
+# The run name does not carry the lookback and the patch size, so the tag does.
+#   python -m deep_lst.launch v19_patchtst_rollout_smoothl1_h24_full_p6_lb720 --dry-run
+defaults:
+  - override /model: patchtst
+  - override /objective: rollout
+  - override /loss: smoothl1
+  - override /horizon: h24
+  - override /data: full
+
+_version: v19
+tag: p6_lb720
+
+# 1. model and window: what the tag names
+model:
+  patch_size: 6
+window:
+  lookback: 720
+
+# 2. training
+_spatial: mtg_new               # training selection
+_spatial_val: eval_mtg_new_val  # validation selection
+training:
+  batch_size: 128   # per GPU, four GPUs (conf/slurm/gpu_patchtst.yaml)
+
+# 3. what deep_lst/launch.py submits
+launch:
+  stages: [train, infer, evaluate]
+  evals: [eval_mtg_new_val]

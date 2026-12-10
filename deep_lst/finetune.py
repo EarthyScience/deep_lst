@@ -1,19 +1,25 @@
-"""Finetune a pre-trained MLP on a new config (e.g. horizon scheduling).
+"""Finetune a pre-trained model on a new config (e.g. another horizon, or other forcing).
 
 Loads weights from a pre-trained checkpoint and continues training with a new
-Hydra-composed config — typically a longer horizon, adjusted timestep_weights,
-and/or lower lr. Architecture (hidden_sizes, use_residual) is taken from the
-source checkpoint's saved config.yml automatically; any CLI overrides on those
-fields are ignored to keep the state_dict loadable.
+Hydra-composed config — typically a longer horizon, forcing overrides
+(deep_lst/dataset/overrides.py) and/or lower lr. Architecture (hidden_sizes, use_residual) is
+taken from the source checkpoint's saved config.yml automatically; any CLI overrides on those
+fields are ignored to keep the state_dict loadable. The weights are loaded strictly.
 
-Usage
------
-uv run deep_lst/finetune.py \\
-    model=mlp objective=rollout loss=smoothl1 horizon=h72 \\
-    from_run=v18_mlp_rollout_smoothl1_h24_full/version_0
+The fine-tuned run gets its own folder, so its name (choices and tag) must differ from that of
+its source. The best checkpoint is chosen on the validation split; there is no test step, the
+scoring is done by inference and evaluation (deep_lst/launch.py).
+
+Usage, with an experiment file that names from_run (deep_lst/launch.py, stage finetune):
+    python deep_lst/finetune.py +experiments=<run>
+
+or on the command line:
+    python deep_lst/finetune.py \\
+        model=mlp objective=rollout loss=smoothl1 horizon=h72 tag=<tag> \\
+        from_run=v18_mlp_rollout_smoothl1_h24_full/version_0
 
 Override any single value on the CLI:
-    uv run deep_lst/finetune.py ... training.max_epochs=40 checkpoint=last
+    python deep_lst/finetune.py ... training.max_epochs=40 checkpoint=last
 """
 
 import json
@@ -61,11 +67,13 @@ def main(cfg: DictConfig) -> None:
     config = OmegaConf.to_container(cfg, resolve=True)
     choices = HydraConfig.get().runtime.choices
     validate_config(config)
+    pl.seed_everything(config["seed"], workers=True)
 
     smoke = config.pop("smoke", False)
     tag = config.pop("tag", None)
     from_run = config.pop("from_run")
     checkpoint_choice = config.pop("checkpoint", "best")
+    config.pop("launch", None)  # the launch block of an experiment file, read by deep_lst/launch.py
 
     name = experiment_name(config, choices)
     if tag:
@@ -87,6 +95,8 @@ def main(cfg: DictConfig) -> None:
     if len(from_parts) != 2:
         raise ValueError(f"from_run must be EXPERIMENT/VERSION, got: {from_run!r}")
     from_experiment, from_version = from_parts
+    if name == from_experiment:
+        raise ValueError(f"the fine-tuned run would be named {name}, as its source: give it another tag")
 
     if checkpoint_choice == "best":
         ckpt_path = paths.best_checkpoint(from_experiment, from_version)
@@ -177,8 +187,10 @@ def main(cfg: DictConfig) -> None:
         transform = config["sources"][modality].get("transform")
         check_stats_transform(paths.stats_zarr_path(modality, stats_tag), transform)
 
+    # No test split: its forcing overrides may not cover the test period (an IFS source has the
+    # inits of its store only), and the scoring is done by inference and evaluation.
     data_module = LitDataModule(
-        experiment_paths=paths, **config, train_dataset=train_view, val_dataset=views["val"], test_dataset=views["test"]
+        experiment_paths=paths, **config, train_dataset=train_view, val_dataset=views["val"], test_dataset=None
     )
     data_module.setup()
 
@@ -197,7 +209,7 @@ def main(cfg: DictConfig) -> None:
     lit_module = LitModelModule(model, config, **td_keys, inc_variances=inc_variances)
 
     state = torch.load(ckpt_path, map_location="cpu")
-    lit_module.load_state_dict(state["state_dict"], strict=False)
+    lit_module.load_state_dict(state["state_dict"], strict=True)
     print(f"Weights loaded. Starting finetuning as: {config['name']}")
 
     ngpu = torch.cuda.device_count()
@@ -225,14 +237,6 @@ def main(cfg: DictConfig) -> None:
     start = time.time()
     trainer.fit(lit_module, datamodule=data_module)
     print(f"Finetuning completed in {(time.time() - start) / 60:.1f} minutes.")
-
-    start = time.time()
-    test_out = trainer.test(lit_module, datamodule=data_module)
-    if config["wandb_logger"]:
-        test_loss = test_out[0].get("test_loss_step", test_out[0].get("test_loss"))
-        if test_loss is not None:
-            wandb_logger.experiment.summary["test_loss"] = float(test_loss)
-    print(f"Evaluation completed in {time.time() - start:.2f} seconds.")
 
 
 if __name__ == "__main__":

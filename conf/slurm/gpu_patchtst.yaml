@@ -1,0 +1,19 @@
+# Training of the patched transformer on four GPUs. The keys under sbatch are sbatch options.
+# One task per GPU, as for the transformer (gpu_transformer.yaml): under srun, Lightning starts
+# as many ranks as there are SLURM tasks. cpus-per-task is per rank. Every arm of the patch
+# series trains with a batch of 128 per GPU, so the global batch is 512 for all of them.
+sbatch:
+  partition: gpu
+  gres: gpu:4
+  nodes: 1
+  ntasks-per-node: 4
+  cpus-per-task: 32
+  mem: 256G
+  time: "72:00:00"
+env:
+  OMP_NUM_THREADS: 1
+  MKL_NUM_THREADS: 1
+  OPENBLAS_NUM_THREADS: 1
+  NUMEXPR_NUM_THREADS: 1
+  NCCL_DEBUG: INFO
+  TORCH_NCCL_BLOCKING_WAIT: 1

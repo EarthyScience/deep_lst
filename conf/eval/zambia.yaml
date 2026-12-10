@@ -6,3 +6,9 @@ splits:
     spatial: eval_zambia_drought
     temporal: test
     anchor: seviri
+
+# What deep_lst/launch.py verifies on this eval set: window sets or single windows of
+# deep_lst/evaluation/masks.py, and the memory of one verify pass.
+verification:
+  windows: [plain]
+  memory: 1000G

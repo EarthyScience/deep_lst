@@ -63,8 +63,8 @@ and SLURM launchers). The directories below are gitignored and have to be set up
 |---|---|---|
 | `assets/` | index files, normalisation statistics, baselines (section 4) | **provided by the maintainer on request**, or computed (statistics, baselines) |
 | `scripts/out/` | SLURM job logs | create it yourself; SLURM does not create it and jobs die silently without it |
-| `experiments/` | per-run outputs: config, metrics, checkpoints | created by training |
-| `results/` | forecasts, verification, tables, plots | created by inference and evaluation |
+| `experiments/` | per-run outputs: config, metrics, checkpoints; under `<run>/<version>/results/<eval>/` the forecasts, verification, tables and plots of that run, under `<run>/<version>/results/analyses/` its analyses and the variants of its inference | created by training, inference and evaluation |
+| `results/` | output that belongs to no single run: exploration and analyses across runs | created by the exploration and analysis scripts |
 | `wandb/` | local W&B run files | created by training |
 
 Create the skeleton after cloning:
@@ -90,8 +90,10 @@ Check these locations in a new clone:
    and the preload cache. The BGC cache defaults to `./cache`. On the cluster, set
    `preload_cache_root` to your scratch directory to keep using your existing product-store cache.
    See `docs/CONFIGURATION.md` for precedence and examples.
-2. The SLURM launchers under `scripts/` hard-code the path of the maintainer's clone, most of
-   them as `WORKDIR=` near the top; replace it with the path of your clone.
+2. The launcher of the pipeline (`deep_lst/launch.py`, section 5) needs no path. The other
+   SLURM launchers under `scripts/` (assets, exploration) hard-code the path of the
+   maintainer's clone, most of them as `WORKDIR=` near the top; replace it with the path of your
+   clone.
 
 All other paths in `ExperimentPaths` (`assets/`, `experiments/`, `results/`) are relative to
 the current working directory. **Always run from the repository root**; the launchers `cd`
@@ -132,14 +134,14 @@ assets/
   spatial/    indices_<name>.npz              which pixels   (per selection / evaluation set)
   temporal/   time_indices_<split>.npz        which hours    (fixed)
   statistics/ <modality>_stats_<name>.zarr    normalisation  (per training selection)
-  baselines/  <kind>/<name>.nc                reference forecasts (per evaluation set)
+  baselines/  <kind>/<name>.nc                reference forecasts (per selection of an evaluation set)
   static/     <kind>_init_state_<name>.nc     site states at init (optional, verification only)
 ```
 
 The important dependency: **statistics and the preload cache are keyed on the training
 selection.** A new selection needs new statistics (section 4.4) and builds a new cache
-(section 4.6). Baselines are keyed on evaluation sets and are untouched by a new training
-selection.
+(section 4.6). Baselines are keyed on the pixel selections of the evaluation sets and are
+untouched by a new training selection.
 
 `assets/static/` is optional: the vegetation and hydrological states at init that the
 verification attaches where they exist, written by `scripts/assets/fvc_init_state.py` and
@@ -203,7 +205,16 @@ time axis). The names used by the config are `_temporal_train`, `_temporal_val`,
 `splits.test.temporal` in `conf/train.yaml` and `temporal: statistics` in
 `conf/statistics.yaml`. They are generated with the temporal-selection scripts in
 `eodata_slim/scripts/time_selection/` and provided together with the other assets; you should
-not need to regenerate them.
+not need to regenerate them. A period inside an existing split is written by
+`scripts/assets/temporal_period.py`, which needs no eodata, for example the July and August of
+the test year that `eval_mtg_new_val_jul_aug` reads:
+
+```
+python scripts/assets/temporal_period.py --name test_jul_aug --start 2024-07-01 --end 2024-09-01
+```
+
+It keeps every hour of the parent split (`--parent`, default `test`) in the period, so a bad day
+of the parent stays out, and writes `time_indices_<name>.npz` with its `_meta.json`.
 
 ### 4.6 The preload cache
 
@@ -233,41 +244,99 @@ Old caches are never deleted automatically; watch your tscratch quota.
 
 `assets/baselines/{persistence,climatology_hourly,climatology_smoothed_hourly,era5_land}/<name>.nc`
 are physical reference forecasts per evaluation set, extracted by
-`scripts/assets/run_baselines.py --region <eval name> --test_year <year>` (launcher:
-`scripts/assets/run_baselines.sh`). Only verification needs them; training does not.
+`scripts/assets/run_baselines.py --region <eval name> --test_year <year> --force_sparse` (SLURM
+job: `scripts/assets/run_baselines.sh`; all evaluation sets in use:
+`scripts/assets/launch_baselines.sh`). The files are named after the pixel selection of the
+evaluation set (`splits.test.spatial` of `conf/eval/<eval name>.yaml`), and every evaluation set
+on that selection uses them: `eval_mtg_new_val_jul_aug` those of `eval_mtg_new_val`. An eval
+name without an eval file (results of other branches) is looked up by the name, as before
+(`ExperimentPaths.baseline_spatial`). A file holds one test year; the verification stops when
+it holds none of the valid times of a forecast, as for the sets of the validation year
+`eval_mtg_val` and `eval_mtg_new`. The files are written per pixel like the forecast stores. They are extracted from
+the data stores, so they have to be extracted again when the stores change. Only verification
+and the analyses need them; training does not.
 
 ---
 
 ## 5. Running the pipeline
 
 The stages are: statistics (once per training selection) -> training -> inference on an
-evaluation set -> verification. All entry points are Python scripts taking Hydra overrides,
-run from the repository root inside the deep_lst venv. On the cluster, wrap them in SLURM
-jobs; the launchers are tracked under `scripts/`. The training launcher looks like this
-(`scripts/training/train_mlp.sh`, abridged; `scripts/training/train_transformer.sh` differs in
-walltime and job name only; adapt `WORKDIR`):
+evaluation set -> verification and evaluation -> analyses of the run (optional, section 5.8).
+All entry points are Python scripts taking Hydra overrides or arguments, run from the
+repository root inside the deep_lst venv. On the cluster, training, inference, evaluation and
+the analyses run as SLURM jobs that `deep_lst/launch.py` submits from one file per experiment, `conf/experiments/<run>.yaml`. The file holds what is
+specific to the experiment, in the order of the pipeline
+(`conf/experiments/v18_mlp_rollout_smoothl1_h24_full.yaml` is an example):
 
-```bash
-#!/bin/bash
-#SBATCH --partition=gpu
-#SBATCH --gres=gpu:1
-#SBATCH --cpus-per-task=32
-#SBATCH --mem=256G
-#SBATCH --nodes=1
-#SBATCH --time=24:00:00
-#SBATCH --output=scripts/out/train_mlp.%j
+```yaml
+# @package _global_
+defaults:
+  - override /model: mlp
+  - override /objective: rollout
+  - override /loss: smoothl1
+  - override /horizon: h24
+  - override /data: full
 
-export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
-WORKDIR=/Net/Groups/BGI/people/<you>/deep_lst
-cd $WORKDIR
-source $WORKDIR/.venv/bin/activate
-export PYTHONPATH=$WORKDIR
+_version: <version>
+tag: <tag>
 
-srun python3 ${WORKDIR}/deep_lst/train.py "$@"
+# 1. data: what differs from the data option above
+features:
+  era5_land:
+    inputs: [swvl1, swvl2, t2m, d2m, solar_zenith]
+    context_vars: [swvl1, swvl2, t2m, d2m, solar_zenith]
+
+# 2. training
+_spatial: <selection>
+_spatial_val: <holdout>
+
+# 3. the stages to submit, and the evaluation sets of inference and evaluation
+launch:
+  stages: [train, infer, evaluate]
+  evals: [<eval>, <eval>]
 ```
 
-Everything after the script name is passed through as Hydra overrides:
-`sbatch scripts/training/train_mlp.sh model=mlp tag=<tag>`.
+```
+python -m deep_lst.launch <run> --dry-run   # prints every sbatch line and the number of jobs
+python -m deep_lst.launch <run>             # submits
+```
+
+An experiment file that names the run it starts from (`from_run: <run>/<version>`) is a
+fine-tuning: its stage is `finetune` in place of `train` (docs/CONFIGURATION.md, section 4).
+
+The jobs are chained with `afterok`: the inference waits for the training, the verification
+for the inference, the evaluation for the verification. A stage whose output exists is
+skipped, so an experiment can be launched again to fill gaps, for example after adding an
+evaluation set. `--stages <stage> ...` restricts a launch to some of the stages; `--overwrite`
+repeats inference, evaluation and analyses whose output exists (a training is never repeated).
+
+Optional keys of the launch block:
+
+| Key | Meaning |
+|---|---|
+| `seeds: [42, 7]` | the run is trained once per seed; a seed other than the run's own gives the replicate `<run>_s<seed>` |
+| `slurm: {train: <profile>, infer: <profile>}` | profiles other than the defaults (`gpu_<model>` for the training, `gpu_infer` for the inference) |
+| `variants: {<variant>: {...}}` | the same run with inputs changed relative to the forecast start, or with another init fill (section 5.9) |
+| `evaluate: {months: [1, 2, 3, 4]}` | verification windows for these months, on top of the windows of the evaluation set |
+| `analyses: [<analysis>]` | with the stage `analyse`: analyses of the run (section 5.8) |
+| `compare: {...}` | with the stage `compare`: the plain forecast and the variants in one table and figure (section 5.10) |
+
+The resources of every kind of job are a profile, `conf/slurm/<profile>.yaml`: `sbatch` options
+and thread settings. Every job runs through `scripts/job.sh`, which activates the venv of the
+repository and runs the command it is given; the job log is `scripts/out/<job name>.<jobid>`.
+The launcher does not order jobs around a missing preload cache: on a new selection, launch
+one experiment first (section 4.6).
+
+A campaign, `conf/campaign/<campaign>.yaml`, is for stages on runs that exist already, with or
+without an experiment file, or on several runs at once. It has the keys of a launch block and
+the runs, and is launched by its name in the same way:
+
+```yaml
+stages: [infer, evaluate, analyse]
+runs: [<run>, <run>]
+evals: [<eval>]
+analyses: [<analysis>]
+```
 
 ### 5.1 Weights & Biases
 
@@ -280,19 +349,22 @@ uv run wandb login          # paste your API key; it is stored in ~/.netrc
 ```
 
 The code sets neither entity nor mode, but the W&B SDK reads environment variables: export
-`WANDB_ENTITY=<team>` in the launcher if the runs should land in a shared team, and
-`WANDB_MODE=offline` to log locally only. Local run files go to `wandb/` in the repo.
+`WANDB_ENTITY=<team>` before launching if the runs should land in a shared team, and
+`WANDB_MODE=offline` to log locally only (the jobs inherit the environment they are submitted from). Local run files go to `wandb/` in the repo.
 `smoke=true` or `wandb_logger=false` disable W&B; the CSV logger stays on.
 
 ### 5.2 Smoke test
 
 Before anything else, check that your clone works end to end on a selection whose statistics
-exist:
+exist. `scripts/job.sh` runs any entry point as a job, here the training with overrides and
+without an experiment file:
 
 ```
-sbatch scripts/training/train_mlp.sh model=mlp _spatial=<selection> smoke=true
+sbatch --partition=gpu --gres=gpu:1 --cpus-per-task=32 --mem=256G --time=02:00:00 \
+       --output=scripts/out/smoke.%j scripts/job.sh \
+       srun python3 deep_lst/train.py _spatial=<selection> smoke=true
 squeue -u $USER
-tail -f scripts/out/train_mlp.<jobid>
+tail -f scripts/out/smoke.<jobid>
 ```
 
 This is a 1-epoch, 3-batch run; the first one on a selection also builds the preload cache,
@@ -301,19 +373,57 @@ so expect 30-60 min. Success is `experiments/<run>_smoke/version_0/` containing
 
 ### 5.3 Training
 
-```
-sbatch scripts/training/train_mlp.sh model=mlp _spatial=<selection> \
-       training.max_epochs=40 tag=<tag>
-sbatch --gres=gpu:4 scripts/training/train_transformer.sh model=transformer _spatial=<selection> \
-       training.batch_size=128 training.max_epochs=40 tag=<tag>
-```
+Write the experiment file of the run as shown at the top of this section. Its `defaults` name
+every group of the run name, and it sets `_version`; any other key of `conf/train.yaml` can be
+set in it (`window: {lookback: 72}`). A change of the data that only this experiment has is
+written into the file as the difference from the data option, per modality; a feature set that
+several experiments share is a file in `conf/data/`. The file name has to be the run name these
+choices compose, `tag` included: the launcher refuses another name and prints the expected
+one. `python deep_lst/train.py +experiments=<run> --cfg job --resolve` prints the complete
+config of the experiment without running anything, and without the last two options it trains
+the run outside SLURM.
 
-Conventions of the current campaigns: global batch 512 everywhere, the transformer as DDP on
-4 GPUs with per-rank batch 128 (it does not fit on one A40 at long lookbacks), the MLP on one
-GPU at 512. Since v18 the recipe (`window.lookback=168`, `model.static_encoding=integer`,
+The training profile is `conf/slurm/gpu_mlp.yaml` or `conf/slurm/gpu_transformer.yaml`, by the
+model of the run. The global batch is 512 for both models. The MLP trains on one GPU at 512
+(32 CPUs, 256 GB). The transformer trains on four GPUs with a batch of 128 each: its experiment
+file sets `training: {batch_size: 128}`, and its profile asks for four GPUs and one SLURM task
+per GPU (`ntasks-per-node: 4`, with 32 CPUs per task). The tasks matter: under `srun`,
+Lightning starts one rank per SLURM task, so four GPUs with a single task train on one GPU.
+One GPU is not enough for the transformer: on an A40 (44 GB) at lookback 168, batches of 512
+and 256 run out of GPU memory and a batch of 128 takes 32.5 GB.
+
+Since v18 the recipe (`window.lookback=168`, `model.static_encoding=integer`,
 `objective.terms.increment=0`, `training.max_epochs=70`) is the config default; encode any
-deviation from it in `tag`. Measured: ~28 min/epoch transformer, ~8 min/epoch MLP (~7 h for
-70 epochs with the preload cache present).
+deviation from it in `tag`. Measured: ~8 min/epoch for the MLP (~7 h for 70 epochs with the
+preload cache present). One rank of the transformer at batch 128 on an A40 takes 0.97 s per
+training step and 43 min per epoch (50 h for 70 epochs), and waits for the dataloader under
+1 % of the time.
+
+The patched transformer (`model=patchtst`) trains like the transformer, on four GPUs with a
+batch of 128 each, with `conf/slurm/gpu_patchtst.yaml`: every run of the patch series has the
+same layout and the same global batch. Its cost is set by the number of history tokens,
+`window.lookback / model.patch_size`. Measured on 2026-11-30 on one GPU at batch 512 unless the
+row says otherwise, at patch size 6, on 200 training steps after 60 warm-up steps and 50
+validation steps:
+
+| `window.lookback` | History tokens | GPU | Training step | Peak GPU memory | 70 epochs |
+|---|---|---|---|---|---|
+| 24 | 4 | A100 80 GB | 0.31 s | 4 GB | 16 h |
+| 168 | 28 | A40 | 0.73 s | 22 GB | 38 h |
+| 336 | 56 | A100 80 GB | 0.65 s | 44 GB | 34 h |
+| 720 | 120 | A40, A100 80 GB | out of memory | above 77 GB | not possible |
+| 720, batch 256 | 120 | A100 80 GB | 0.65 s | 47 GB | 34 h |
+| 720, batch 128 | 120 | A100 80 GB | 0.41 s | 24 GB | 21 h |
+
+The time for 70 epochs is 70 x (2500 training steps + 500 validation steps). In every run the
+wait for the dataloader was below 1 % of the step, so the GPU sets the pace, also at four
+tokens. Memory grows by about 0.8 GB per history token: a lookback of 336 hours does not fit
+on an A40 (44 GB), and one of 720 hours fits on no single GPU at batch 512. With a smaller
+batch on one GPU an epoch of 2500 steps sees fewer samples; on four GPUs with a batch of 128
+each the global batch and the samples per epoch are kept, and every lookback fits on an A40.
+The four-GPU layout itself was not timed for the patched runs. The preload cache
+does not depend on the lookback or on the model, so all of these runs read the cache of the
+selection.
 
 ### 5.4 Monitoring and learning curves
 
@@ -327,20 +437,24 @@ deviation from it in `tag`. Measured: ~28 min/epoch transformer, ~8 min/epoch ML
 
 There is no plotting utility for learning curves in the package yet. The random seed is the
 config key `seed` (default 42, passed to `pl.seed_everything` in `deep_lst/train.py`); for repeat
-runs pass `seed=<n>` and put it into `tag`, because the seed is not part of the run name.
+runs list `seeds:` in the launch block. The seed is not part of the run name, so the launcher puts
+it into the tag of a replicate; with `deep_lst/train.py` by hand, pass `seed=<n>` and a `tag` that names it.
 
 ### 5.5 Inference
 
 Roll a trained model out over an evaluation set (`conf/eval/<eval>.yaml`):
 
 ```
-python scripts/inference/run_inference.py eval=<eval> experiment=<run> version=version_0 \
+python deep_lst/infer.py eval=<eval> experiment=<run> version=version_0 \
     best=true inference_horizon=240 'splits.test.init_hours=[0, 6, 12, 18]'
 ```
 
-Run it as a GPU job (1 GPU, 32 CPUs, 256 GB, a few hours). The existing inference launchers
-add `unset SLURM_MEM_PER_GPU SLURM_MEM_PER_CPU` before `srun`; keep that line.
-Output: `results/<run>/<version>/<eval>/forecast.zarr`. The inference preload
+For the launcher this is the stage `infer`: one job per run and evaluation set with the profile
+`conf/slurm/gpu_infer.yaml` (1 GPU, 32 CPUs, 256 GB, 8 h), started with the defaults of
+`conf/infer.yaml`. `conf/slurm/cpu_infer.yaml` runs the MLP on a CPU node when the GPU queue is
+deep; name it under `slurm:` in the launch block.
+Output: `experiments/<run>/<version>/results/<eval>/forecast.zarr`; a variant of the inference
+writes to a folder of its own (section 5.9). The inference preload
 cache is keyed on the evaluation set, so the first job per set builds it (same race caveat as
 training). Use a validation-period evaluation set for model selection and keep the test-year
 sets for final numbers.
@@ -350,23 +464,63 @@ sets for final numbers.
 Three verification jobs per run, then one evaluation job depending on them:
 
 ```
-python -m deep_lst.evaluation_climpred.verif_init  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
-python -m deep_lst.evaluation_climpred.verif_pixel --experiment <run> --eval_name <eval> --version version_0 --windows all day night
-python -m deep_lst.evaluation_climpred.verif_anom  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
-python -m deep_lst.evaluation_climpred.evaluate    --experiment <run> --eval_name <eval> --version version_0
+python -m deep_lst.evaluation.verif_init  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
+python -m deep_lst.evaluation.verif_pixel --experiment <run> --eval_name <eval> --version version_0 --windows all day night
+python -m deep_lst.evaluation.verif_anom  --experiment <run> --eval_name <eval> --version version_0 --windows all day night
+python -m deep_lst.evaluate    --experiment <run> --eval_name <eval> --version version_0
 ```
 
 A fourth pass, `verif_diurnal` (called with `--experiment`, `--eval_name` and `--version`), feeds
 the diurnal figures; `evaluate` skips them when it has not run.
-`scripts/evaluation/run_climpred.sh` submits the four passes for every evaluation set and
-`evaluate` as a dependent job, with the memory request of each set.
+
+The passes write sums, not scores, into `verif/`, so that scores can be pooled exactly later:
+`by_init.nc` per (window, init, lead), `by_pixel.nc` per (window, lead, pixel), the anomaly
+moments of `anom.nc` per (window, init, lead), and `diurnal.nc` per (month of the init, solar
+hour, forecast day, pixel). `evaluate` pools the init and the month out first; a grouping by
+the month or the hour of the init pools within the group (section 5.10), and a correlation is
+formed from the pooled moments, never averaged. The init dimension makes `anom.nc` of
+`eval_mtg_new_val` (63 windows, 1460 inits) about 1 GB; the month makes `diurnal.nc` twelve
+times larger, 0.3 GB on its 500 sites. The dense regions leave the month out (it would give
+about 10 GB on the 16,240 pixels of `zambia`): `verification.diurnal_months` of the evaluation
+set, `docs/CONFIGURATION.md`, section 5.1.
+
+For the launcher this is the stage `evaluate`: the four passes per run and evaluation set, and
+`evaluate` as a job that depends on them. The windows and the memory of the passes come from
+the `verification` block of the evaluation set (`conf/eval/<eval>.yaml`):
+
+```yaml
+verification:
+  windows: [plain, kg]
+  memory: 500G
+  monthly_maps: true
+```
+
+`windows` lists window sets (`plain`, `kg`, `fvc`, `green`; `WINDOW_SETS` in
+`deep_lst/evaluation/masks.py`) or single windows, `memory` is the request of one pass, and
+`monthly_maps` adds a `verif_pixel` pass with the twelve month windows for the month gifs. An
+evaluation set without this block cannot be evaluated through the launcher.
 
 The verification jobs are memory-bound (`big` partition, several hundred GB to 1 TB for dense
 regions; a holdout of a few hundred sites needs much less). `evaluate` derives skill against
 climatology and persistence, tables and figures into
-`results/<run>/<version>/<eval>/{verif,scores,tables,plots}`. Windows such as `kg_arid`,
+`experiments/<run>/<version>/results/<eval>/{verif,scores,tables,plots}`. Windows such as `kg_arid`,
 `kg_tropical`, `kg_temperate` give per-climate-class skill, which is what relates model
 performance to the composition of the training set.
+
+Gaps in the observations are treated in one of two ways, by the kind of quantity
+(`deep_lst/evaluation/masks.py`):
+
+- Scores in a window (`day`, `night`, a regime) pool the hourly samples of the window. A day
+  counts with the hours it has; there is no minimum number of hours.
+- A daily value of a window, the mean of a pixel's hourly values in the window on one day,
+  needs `MIN_WINDOW_HOURS` (3) valid hours. It is formed by one function,
+  `window_daily_mean`, for the drought index (section 5.8) and for the reference spreads in
+  the climatology file it is standardized with. The baselines write the rule into that file,
+  and the drought index refuses a file written under another rule: rerun
+  `scripts/assets/run_baselines.py` for the region after changing it.
+
+The diurnal amplitude of a forecast day has its own rule (`MIN_OBSERVED_HOURS` in
+`deep_lst/evaluation/stats.py`).
 
 ---
 
@@ -394,12 +548,133 @@ on; off = drivers only), hidden from t0+1 on because it is never carried.
   inference (`init_fill` in `conf/infer.yaml`, null = as trained) the nowcast is the analysis for
   such models and the history nowcast (the lead-1 diagnostic one hour early) for any other joint
   model, which allows `gated` without retraining; `always` needs the analysis. An inference whose
-  `init_fill` deviates from the trained one writes `forecast_<init_fill>.zarr`, verified with
-  `--init_fill <value>` (outputs in `<kind>_<value>`).
+  `init_fill` deviates from the trained one is a variant of the run's forecast, with a name and
+  a folder of its own (section 5.9).
 
 Every rollout store written since 2026-10-23 has a uniform lead axis 0..H: lead 0 holds the state
 the rollout started from (`LST_pred`), the init observation (`LST_obs`), the nowcast (`LST_diag_pred`,
 NaN without filling) and a boolean `LST_init_filled` per init and pixel. The evaluation drops lead 0,
-so scores are unchanged, and older stores remain readable. Compare filling runs to observation-
+so scores are unchanged, and older stores remain readable. A variant with a state mode
+(`climatology`, `mask`) starts every forecast from the climatology: its `LST_init_filled` is True
+wherever it has a forecast, as in an `init_fill: always` run, and its `LST_obs` at lead 0 is
+still the init observation. Compare filling runs to observation-
 anchored runs in the `init_obs` window (`--windows all init_obs init_gap init_filled`), and read the
 dependence on the gap length from the `gap_*` windows (tables `scores_gap`, `skill_gap`).
+
+---
+
+### 5.8 Analyses of a trained run
+
+An analysis asks a question of a run that exists and needs its own inference settings for it:
+longer rollouts, other forecast starts, perturbed inputs. It uses the run's checkpoint and
+writes everything it produces into the run's folder:
+
+```
+experiments/<run>/<version>/results/analyses/<analysis>/<eval>/
+```
+
+An analysis is a package under `deep_lst/analyses/` and an option of the same name in
+`conf/analyses/`, which holds the study: the evaluation set it runs on and its settings
+(`docs/CONFIGURATION.md`, section 6). It consists of steps; one step is run with
+`analyses=<analysis> step=<step>`, for example
+
+```
+python deep_lst/analyse.py analyses=drought experiment=<run> step=index
+```
+
+On the cluster the steps are the stage `analyse`: name the analyses under `analyses:` in the
+launch block of an experiment or in a campaign. The launcher submits one job per step, each
+behind the one before it and the first behind the inference on the evaluation set of the
+analysis. That set has to be listed under `evals:` unless the run's forecast on it exists. A
+step whose output exists is skipped. `conf/campaign/drought_zambia.yaml` is an example.
+
+| Analysis | Steps | What it gives |
+|---|---|---|
+| `sensitivity` | `forecast`, `figures` | per input of the model, the increase of the forecast error when the days of that input are shuffled: one perturbed forecast store per input, `scores.nc`, `summary.csv` and the relevance figures |
+| `drought` | `forecast`, `index`, `figures` | on a dense region and for the months of a study, the standardized daytime LST anomaly of the observations and of the forecasts: at fixed leads from the standard inference, and from one long rollout per seasonal init (`forecast_seasonal.zarr`). Product `index.nc`, figures in `plots/`. |
+
+The step `figures` reads the products only and can be repeated on the login node. Scores for
+the months of a study come from the evaluation, not from the analysis: set
+`evaluate: {months: [...]}` next to the analysis.
+
+Figures and tables over several runs, for example seeds, are not launched; for the sensitivity:
+
+```
+python -m deep_lst.analyses.sensitivity.figures --experiment <run> <run> --eval_name <eval>
+python -m deep_lst.analyses.sensitivity.summarise_runs --experiments <run> <run> --eval_name <eval> --out <file>.csv
+```
+
+### 5.9 Variants of the inference
+
+A variant is the forecast of the same checkpoint with something changed: inputs held at
+their value at the forecast start or taken from another source (`overrides`), or another
+init fill than the trained one (`init_fill`). It needs no new code and no training. It is
+written under `variants:` in the launch block of an experiment or in a campaign
+(`docs/CONFIGURATION.md`, sections 2.6 and 8.2):
+
+```yaml
+stages: [infer, evaluate]
+runs: [<run>]
+evals: [<eval>]
+variants:
+  soil_persist:
+    overrides:
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+```
+
+The stages `infer` and `evaluate` then run for the plain forecast and for every variant, on
+every evaluation set. A variant has the folder of an analysis, laid out like the folder of an
+evaluation set, so the verification and every figure and table exist for it as well:
+
+```
+experiments/<run>/<version>/results/analyses/<variant>/<eval>/
+    config.yml  forecast.zarr  verif/  scores/  tables/  plots/
+```
+
+`config.yml` is the resolved config of the inference of the variant. The jobs carry the
+variant in their name (`infer_<run>_<eval>_<variant>`), a stage whose output exists in the
+folder of the variant is skipped. By hand, a variant is `variant=<name>` with `overrides=...`
+or `init_fill=...` for `deep_lst/infer.py`, and `--variant <name>` for the verify passes and
+`deep_lst/evaluate.py`. `conf/campaign/review_future_inputs.yaml` is an example.
+
+### 5.10 Comparing arms (stage `compare`)
+
+The stage `compare` of a campaign puts its arms, the plain forecast of every run and every
+variant (`<run>` and `<run>/<variant>`), into one table and one figure per evaluation set, each
+arm scored on the samples of a reference arm (`docs/CONFIGURATION.md`, section 8.2):
+
+```yaml
+stages: [infer, evaluate, compare]
+runs: [<run>]
+evals: [eval_mtg_new_val_jul_aug]
+variants:
+  soil_persist:
+    overrides:
+      - {modality: era5_land, variables: [stl1, stl2, swvl1, swvl2], mode: persist_init}
+compare:
+  reference: <run>                       # default: the plain forecast of the first run
+  group_by: [init_hour, init_month, solar_hour]
+```
+
+Per evaluation set the stage submits, for every arm but the reference, the verify passes
+`verif_init`, `verif_anom` and `verif_diurnal` once more with `--campaign <campaign> --mask
+<reference>`: they keep the arm's forecast only where the reference has one and write to
+`results/campaigns/<campaign>/<eval>/arms/<arm>/verif/`, never next to the arm's store. Each of
+these jobs (`cinit_`, `canom_`, `cdiur_<campaign>_<run>_<eval>[_<variant>]`) waits for the
+inference of its arm and for that of the reference. The job `compare_<campaign>_<eval>`
+(profile `evaluate`, `deep_lst/evaluation/compare.py`) waits for them and for the verify passes
+of the reference, whose own verification it reads. Its outputs are in
+`results/campaigns/<campaign>/<eval>/` (`docs/CONFIGURATION.md`, section 8.2). A finished arm
+(its three files) is skipped; the compare job runs at every launch and rewrites the tables and
+figures, so a new plot or new labels need only `uv run launch <campaign> --stages compare`.
+By hand:
+
+```
+python -m deep_lst.evaluation.verif_init --experiment <run> --eval_name <eval> --variant <variant> \
+    --windows <windows> --campaign <campaign> --mask <reference>
+python -m deep_lst.evaluation.compare --campaign <campaign> --eval_name <eval> \
+    --arms <reference> <run>/<variant> --group_by init_hour
+```
+
+The first arm after `--arms` is the reference. On the July-August set, the three passes of an
+arm take under one minute each and compare under one minute.

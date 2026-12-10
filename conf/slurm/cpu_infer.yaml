@@ -1,0 +1,13 @@
+# Inference of the MLP on a CPU node, for when the GPU queue is deep.
+sbatch:
+  partition: work
+  nodes: 1
+  ntasks: 1
+  cpus-per-task: 64
+  mem: 200G
+  time: "24:00:00"
+env:
+  OMP_NUM_THREADS: 48
+  MKL_NUM_THREADS: 48
+  OPENBLAS_NUM_THREADS: 1
+  NUMEXPR_NUM_THREADS: 1

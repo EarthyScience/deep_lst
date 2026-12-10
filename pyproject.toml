@@ -36,7 +36,13 @@ dependencies = [
     "optuna-integration>=4.8.0",
     "climpred>=2.6.0",
     "xskillscore>=0.0.29",
+    "dynamical-catalog>=1.1.1",
+    "icechunk>=2.4.1",
+    "gribberish>=1.11.0",
 ]
+
+[project.scripts]
+launch = "deep_lst.launch:main"   # uv run launch <experiment or campaign> [--dry-run]
 
 [build-system]
 requires = ["setuptools>=61.0", "wheel"]

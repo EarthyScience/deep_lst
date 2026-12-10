@@ -8,7 +8,7 @@ from pathlib import Path
 import numpy as np
 
 from deep_lst.baselines.base import _ANCHOR_MODALITY, BaselineExtractor
-from deep_lst.evaluation_climpred.masks import DAY_HOURS, NIGHT_HOURS
+from deep_lst.evaluation.masks import DAY_HOURS, MIN_WINDOW_HOURS, NIGHT_HOURS, window_daily_mean
 
 # Reference-period anomaly statistics written next to the climatology (see
 # anomaly_statistics): empirical quantiles of the dekad means, the valid daily values a
@@ -90,6 +90,59 @@ def anomaly_statistics(daily_anom, day_dates):
     }
 
 
+def smoothed_hourly_climatology(values, doys, hours, window_days):
+    """Smoothed hourly climatology of a series: per (day of year, hour) the NaN-mean over the
+    hours of that hour of day whose day of year lies within ±window_days, circular over 366.
+
+    values: (n_cells, n_times); doys (1..366) and hours (0..23) of its times, (n_times,).
+    Returns (367, 24, n_cells) float64, indexed [day of year, hour, cell]; row 0 and every
+    (day, hour) without a value are NaN. Used by the climatology baseline and by the source
+    `climatology` of the input overrides (deep_lst/dataset/forcing_sources.py)."""
+    n_cells = values.shape[0]
+    clim = np.full((367, 24, n_cells), np.nan, dtype=np.float64)
+    for hour in range(24):
+        hour_mask = hours == hour
+        if hour_mask.sum() == 0:
+            continue
+        values_hour = values[:, hour_mask]  # (n_cells, n_h)
+        doys_h = doys[hour_mask]  # (n_h,)
+        for doy in range(1, 366 + 1):
+            offsets = np.arange(-window_days, window_days + 1)
+            target_doys = ((doy - 1 + offsets) % 366) + 1  # 1-based, circular
+            in_window = np.isin(doys_h, target_doys)
+            if in_window.sum() == 0:
+                continue
+            clim[doy, hour, :] = np.nanmean(values_hour[:, in_window], axis=1)
+    return clim
+
+
+def window_anomaly_statistics(hourly_anom, timestamps, lons, var_name):
+    """Reference-period statistics of the daily anomalies (anomaly_statistics) for all hours
+    and for the solar day and night windows of the verification masks, per calendar month.
+
+    hourly_anom: (n_hours, n_pixels) hourly anomalies of the reference years, whole days from
+    00 UTC; lons: (n_pixels,). A daily anomaly is the daily value of its window
+    (masks.window_daily_mean, at least MIN_WINDOW_HOURS valid hours), the rule every daily
+    value follows that is standardized with these statistics. Night hours are binned onto the
+    calendar day they fall on. Returns {<var>_anom_<statistic><window suffix>: (dims, values)}."""
+    assert timestamps[0].hour == 0 and len(timestamps) % 24 == 0
+    day_dates = timestamps[::24]
+    solar = (timestamps.hour.values[:, None] + lons[None, :] / 15.0) % 24.0
+    window_masks = {
+        "": None,
+        "_day": (solar >= DAY_HOURS[0]) & (solar <= DAY_HOURS[1]),
+        "_night": (solar >= NIGHT_HOURS[0]) | (solar <= NIGHT_HOURS[1]),
+    }
+    del solar
+
+    stats = {}
+    for suffix, in_window in window_masks.items():
+        daily_anom = window_daily_mean(hourly_anom, in_window)
+        for statistic, (dims, values) in anomaly_statistics(daily_anom, day_dates).items():
+            stats[f"{var_name}_anom_{statistic}{suffix}"] = (dims, values)
+    return stats
+
+
 class ClimatologyExtractor(BaselineExtractor):
     def __init__(
         self,
@@ -132,6 +185,7 @@ class ClimatologyExtractor(BaselineExtractor):
             train_years=train_years,
             variable=self.var_name,
             units="K",
+            anomaly_min_window_hours=MIN_WINDOW_HOURS,
             description=(
                 f"{self.mode.replace('_', ' ').capitalize()} climatology forecast for test year. "
                 "Climatology at valid_time t is the mean of all clear-sky training-year obs matching t's "
@@ -155,20 +209,7 @@ class ClimatologyExtractor(BaselineExtractor):
                 self.clim[doy, hour, :] = np.nanmean(train_lst[:, mask], axis=1)
 
     def _build_smoothed_hourly_climatology(self, train_lst, doys, hours):
-        self.clim = np.full((367, 24, self.n_pixels), np.nan, dtype=np.float64)
-        for hour in range(24):
-            hour_mask = hours == hour
-            if hour_mask.sum() == 0:
-                continue
-            lst_hour = train_lst[:, hour_mask]  # (n_pixels, n_h)
-            doys_h = doys[hour_mask]  # (n_h,)
-            for doy in range(1, 366 + 1):
-                offsets = np.arange(-self.window_days, self.window_days + 1)
-                target_doys = ((doy - 1 + offsets) % 366) + 1  # 1-based, circular
-                in_window = np.isin(doys_h, target_doys)
-                if in_window.sum() == 0:
-                    continue
-                self.clim[doy, hour, :] = np.nanmean(lst_hour[:, in_window], axis=1)
+        self.clim = smoothed_hourly_climatology(train_lst, doys, hours, self.window_days)
 
     def _lookup_climatology(self, test_timestamps):
         result = np.full((len(test_timestamps), self.n_pixels), np.nan, dtype=np.float32)
@@ -179,32 +220,11 @@ class ClimatologyExtractor(BaselineExtractor):
         return result
 
     def _monthly_anomaly_stats(self, train_lst, train_ts):
-        """Reference-period statistics of the daily-mean anomalies vs this climatology
-        (anomaly_statistics), per calendar month: all hours, plus the solar day/night
-        windows of the verification masks. Night hours are binned onto the calendar day
-        they fall on. Variable names: <var>_anom_<statistic><window suffix>."""
+        """Reference-period statistics of the daily anomalies vs this climatology
+        (window_anomaly_statistics)."""
         train_clim = self._lookup_climatology(train_ts)
         hourly_anom = train_lst.T.astype(np.float32) - train_clim
-        assert train_ts[0].hour == 0 and len(train_ts) % 24 == 0
-        n_days = len(train_ts) // 24
-        day_dates = train_ts[::24]
-
-        lons = self.pixel_lonlat[:, 0]
-        solar = (train_ts.hour.values[:, None] + lons[None, :] / 15.0) % 24.0
-        hour_masks = {
-            "": None,
-            "_day": (solar >= DAY_HOURS[0]) & (solar <= DAY_HOURS[1]),
-            "_night": (solar >= NIGHT_HOURS[0]) | (solar <= NIGHT_HOURS[1]),
-        }
-        del solar
-
-        stats = {}
-        for suffix, hour_mask in hour_masks.items():
-            masked = hourly_anom if hour_mask is None else np.where(hour_mask, hourly_anom, np.float32(np.nan))
-            daily_anom = np.nanmean(masked.reshape(n_days, 24, self.n_pixels), axis=1)
-            for statistic, (dims, values) in anomaly_statistics(daily_anom, day_dates).items():
-                stats[f"{self.var_name}_anom_{statistic}{suffix}"] = (dims, values)
-        return stats
+        return window_anomaly_statistics(hourly_anom, train_ts, self.pixel_lonlat[:, 0], self.var_name)
 
     def _attach_monthly_stats(self, stats):
         for name, (dims, values) in stats.items():

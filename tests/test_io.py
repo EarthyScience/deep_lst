@@ -14,23 +14,33 @@ from deep_lst.utils.io import ExperimentPaths
 CONF_DIR = Path(__file__).resolve().parents[1] / "conf"
 
 
-@pytest.mark.parametrize("entrypoint", ["train", "finetune", "infer", "statistics", "sensitivity"])
-def test_entrypoints_use_the_shared_paths_file(entrypoint):
+ENTRYPOINTS = [
+    ("train", []),
+    ("finetune", []),
+    ("infer", []),
+    ("statistics", []),
+    ("analyse", ["analyses=sensitivity"]),
+]
+
+
+@pytest.mark.parametrize("entrypoint, required", ENTRYPOINTS)
+def test_entrypoints_use_the_shared_paths_file(entrypoint, required):
+    store_root = "+paths.store_roots.seviri_product_hourly_lst=local-seviri"
     with initialize_config_dir(config_dir=str(CONF_DIR), version_base="1.3"):
-        default = compose(config_name=entrypoint)
-        cfg = compose(config_name=entrypoint, overrides=["+paths.store_roots.seviri_product_hourly_lst=local-seviri"])
+        default = compose(config_name=entrypoint, overrides=required)
+        cfg = compose(config_name=entrypoint, overrides=[*required, store_root])
     assert ExperimentPaths.from_config(default.paths) == ExperimentPaths()
     paths = ExperimentPaths.from_config(cfg.paths)
     assert paths.store_roots == {"seviri_product_hourly_lst": "local-seviri"}
     assert paths.product_root == ExperimentPaths().product_root
 
 
-@pytest.mark.parametrize("entrypoint", ["train", "finetune", "infer", "statistics", "sensitivity"])
-def test_local_paths_profile_uses_a_separate_cache(entrypoint):
+@pytest.mark.parametrize("entrypoint, required", ENTRYPOINTS)
+def test_local_paths_profile_uses_a_separate_cache(entrypoint, required):
     with initialize_config_dir(config_dir=str(CONF_DIR), version_base="1.3"):
         cfg = compose(
             config_name=entrypoint,
-            overrides=["paths=local", "+paths.store_roots.seviri_product_hourly_lst=local-lst"],
+            overrides=[*required, "paths=local", "+paths.store_roots.seviri_product_hourly_lst=local-lst"],
         )
     paths = ExperimentPaths.from_config(cfg.paths)
     assert paths.product_root == Path("data")
@@ -101,6 +111,23 @@ def test_experiment_dir(paths, tmp_path):
 
 def test_checkpoint_dir(paths, tmp_path):
     assert paths.checkpoint_dir("run_01", "v0") == (tmp_path / "experiments" / "run_01" / "v0" / "checkpoints")
+
+
+def test_results_lie_in_the_run_folder(paths, tmp_path):
+    run_results = tmp_path / "experiments" / "run_01" / "v0" / "results"
+    assert paths.results_dir("run_01", "v0", "gobabeb") == run_results / "gobabeb"
+    assert paths.forecast_path("run_01", "v0", "gobabeb") == run_results / "gobabeb" / "forecast.zarr"
+    assert paths.verification_dir("run_01", "v0", "gobabeb", "verif") == run_results / "gobabeb" / "verif"
+
+
+def test_variant_has_the_folder_of_an_analysis_laid_out_like_an_eval_folder(paths, tmp_path):
+    variant_results = tmp_path / "experiments" / "run_01" / "v0" / "results" / "analyses" / "soil_persist" / "gobabeb"
+    assert paths.results_dir("run_01", "v0", "gobabeb", "soil_persist") == variant_results
+    assert paths.results_dir("run_01", "v0", "gobabeb", "soil_persist") == paths.analysis_dir(
+        "run_01", "v0", "soil_persist", "gobabeb"
+    )
+    assert paths.forecast_path("run_01", "v0", "gobabeb", "soil_persist") == variant_results / "forecast.zarr"
+    assert paths.verification_dir("run_01", "v0", "gobabeb", "verif", "soil_persist") == variant_results / "verif"
 
 
 # ── file resolution ───────────────────────────────────────────────────────────

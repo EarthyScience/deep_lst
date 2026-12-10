@@ -46,34 +46,37 @@ uv run python scripts/assets/compute_statistics.py modality=seviri spatial=<sele
 # 2. training
 uv run python deep_lst/train.py model=mlp objective=rollout _spatial=<selection> tag=<tag>
 # 3. inference: roll the trained run out over an evaluation set
-uv run python scripts/inference/run_inference.py eval=<eval> experiment=<run>
+uv run python deep_lst/infer.py eval=<eval> experiment=<run>
 # 4. verification against the observations and the reference forecasts
-uv run python -m deep_lst.evaluation_climpred.verif_init --experiment <run> --eval_name <eval>
+uv run python -m deep_lst.evaluation.verif_init --experiment <run> --eval_name <eval>
 # 5. scores, tables and figures from the saved verification files
-uv run python -m deep_lst.evaluation_climpred.evaluate --experiment <run> --eval_name <eval>
+uv run python -m deep_lst.evaluate --experiment <run> --eval_name <eval>
 ```
 
 `<selection>` names a set of training pixels, `<eval>` an evaluation set configured in
 `conf/eval/`, and `<run>` the trained run. Stage 4 has two more passes with the same
 arguments, `verif_pixel` and `verif_anom`; all three compare the model with reference
-forecasts that `scripts/assets/run_baselines.py` extracts once per evaluation set.
+forecasts that `scripts/assets/run_baselines.py` extracts once per evaluation set. On a SLURM
+cluster, `deep_lst/launch.py` submits stages 2 to 5 as chained jobs
+([`docs/RUNBOOK.md`](docs/RUNBOOK.md), section 5).
 
 ## Layout
 
 | Path | Role |
 |---|---|
-| `deep_lst/` | the package; its root holds the entry points for training and fine-tuning, the Lightning module and the forecast rollout |
+| `deep_lst/` | the package; its root holds the entry points for training, fine-tuning, inference, evaluation and analyses, the SLURM launcher and the Lightning module |
 | `deep_lst/dataset/` | loads the selected pixels of every store into memory once, then serves normalised lookback and horizon windows as batches |
-| `deep_lst/models/` | the MLP and transformer backbones, and the embedding of categorical static inputs they share |
+| `deep_lst/models/` | the MLP, transformer and patched-transformer backbones, and the embedding of categorical static inputs they share |
+| `deep_lst/inference/` | the forecast rollout of a trained run over an evaluation set, written to `forecast.zarr` |
 | `deep_lst/losses/` | training objectives: the autoregressive rollout loss and the losses for diagnostic targets |
 | `deep_lst/baselines/` | reference forecasts at the evaluation pixels: persistence, climatology, ERA5 and ERA5-Land |
-| `deep_lst/evaluation_climpred/` | verification of the forecasts against observations and baselines; derives scores, tables and figures |
-| `deep_lst/sensitivity/` | input sensitivity of a trained model: forecasts with one input perturbed at a time |
+| `deep_lst/evaluation/` | verification of the forecasts against observations and baselines; derives scores, tables and figures |
+| `deep_lst/analyses/` | analyses of a trained run with their own inference: the input sensitivity (forecasts with one input perturbed at a time) and the drought study (standardized LST anomaly, seasonal rollouts) |
 | `deep_lst/exploration/` | stand-alone analyses of the data and the site sampling; not part of the pipeline |
 | `deep_lst/nas/` | hyper-parameter search |
 | `deep_lst/utils/` | shared helpers: experiment paths, config handling, computed solar and time features, normalisation, grid mapping |
-| `conf/` | Hydra configuration: one root file per entry point and the groups model, objective, loss, optim, horizon, data, sources and eval |
-| `scripts/` | entry points outside the package (assets, inference, sensitivity) and SLURM launchers written for the MPI-BGC cluster |
+| `conf/` | Hydra configuration: one root file per entry point and the groups model, objective, loss, optim, horizon, data, sources, eval and analyses; one file per experiment and the SLURM profiles of the launcher |
+| `scripts/` | entry points outside the package (assets) and SLURM launchers written for the MPI-BGC cluster |
 | `tests/` | pytest suite; runs in CI without the data stores |
 
 ## Documentation

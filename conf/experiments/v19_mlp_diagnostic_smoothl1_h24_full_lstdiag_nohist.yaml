@@ -1,0 +1,34 @@
+# @package _global_
+# One experiment: a training run and what is done with it. The file name is the run name,
+# composed from the choices below:
+#   <_version>_<model>_<objective>_<loss>_<horizon>_<data>[_<tag>]
+#   python -m deep_lst.launch v19_mlp_diagnostic_smoothl1_h24_full_lstdiag_nohist --dry-run     (SLURM)
+#   python deep_lst/train.py +experiments=v19_mlp_diagnostic_smoothl1_h24_full_lstdiag_nohist   (training only)
+#
+# The diagnostic model: LST from the forcing of the same hour and its history, with no LST
+# state at all. The tag names the missing LST history, which the choices do not.
+defaults:
+  - override /model: mlp
+  - override /objective: diagnostic
+  - override /loss: smoothl1
+  - override /horizon: h24
+  - override /data: full_lstdiag
+
+_version: v19
+tag: nohist
+
+# 1. data: what differs from the data option above.
+# Nothing in this run.
+
+# 2. training
+_spatial: mtg_new               # training selection
+_spatial_val: eval_mtg_new_val  # validation selection
+
+# the model: no past LST in the window, so LST comes from the forcing alone
+model:
+  diagnostic_history: false
+
+# 3. what deep_lst/launch.py submits: the stages, and the eval sets of inference and evaluation
+launch:
+  stages: [train, infer, evaluate]
+  evals: [eval_mtg_new_val]

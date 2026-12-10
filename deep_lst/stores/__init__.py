@@ -6,8 +6,10 @@ from deep_lst.stores.base import StoreReader
 from deep_lst.stores.cube import CubeReader
 from deep_lst.stores.era5 import Era5Reader, Era5StaticReader
 from deep_lst.stores.era5_land import Era5LandReader, Era5LandStaticReader
+from deep_lst.stores.forecast_cube import ForecastCubeReader
 from deep_lst.stores.glofas import GlofasReader
 from deep_lst.stores.grid import LatLonGrid
+from deep_lst.stores.ifs_ens import IfsEnsControlReader
 from deep_lst.stores.majortom import majortom_centers
 from deep_lst.stores.roa import RoaReader
 from deep_lst.stores.seviri import (
@@ -29,6 +31,7 @@ READERS = {
         Era5Reader,
         Era5StaticReader,
         GlofasReader,
+        IfsEnsControlReader,
         RoaReader,
         SeviriDEMReader,
         SeviriFVCReader,
@@ -58,7 +61,9 @@ __all__ = [
     "Era5LandStaticReader",
     "Era5Reader",
     "Era5StaticReader",
+    "ForecastCubeReader",
     "GlofasReader",
+    "IfsEnsControlReader",
     "LatLonGrid",
     "READERS",
     "RoaReader",

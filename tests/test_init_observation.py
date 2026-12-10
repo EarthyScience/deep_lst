@@ -1,4 +1,4 @@
-"""attach_init_observation (evaluation_climpred/cubes.py) and the init/gap windows (masks.py).
+"""attach_init_observation (evaluation/cubes.py) and the init/gap windows (masks.py).
 
 Hermetic: a four-hour observation series over three pixels and two inits.
 """
@@ -6,8 +6,8 @@ Hermetic: a four-hour observation series over three pixels and two inits.
 import numpy as np
 import xarray as xr
 
-from deep_lst.evaluation_climpred.cubes import attach_init_observation
-from deep_lst.evaluation_climpred.masks import MASKS, range_mask
+from deep_lst.evaluation.cubes import attach_init_observation
+from deep_lst.evaluation.masks import MASKS, range_mask
 
 LOOKBACK = 2
 T0 = np.datetime64("2024-01-01T06:00")

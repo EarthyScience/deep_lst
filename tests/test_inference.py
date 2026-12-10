@@ -1,4 +1,4 @@
-"""Tests for deep_lst/inference.py
+"""Tests for deep_lst/inference/forecast.py
 
 Hermetic — no zarr stores, no real data, no GPU required.
 
@@ -25,6 +25,9 @@ Covered:
     - init_fill always: every init starts from the nowcast
     - init_fill needs a diagnostic copy of every prognostic
     - _write_init_times scatters the filled flag per init slot
+  _predict_rollout: a state override (modes climatology and mask)
+    - the rollout starts from y_prog, the observations come from y_obs, lead 0 included
+    - every init with a forecast is filled, one without a start state is not
 """
 
 import numpy as np
@@ -574,3 +577,54 @@ def test_rechunk_store_sizes_chunks_by_the_heaviest_variable(tmp_path):
     ds = xr.open_zarr(path)
     assert ds["LST_pred"].chunks[0] == (2, 2, 2, 2)
     assert ds["LST_init_filled"].chunks[0] == (2, 2, 2, 2)
+
+
+# ── state override: the observations come from y_obs ──────────────────────────
+
+
+def _state_override_batch():
+    """y_prog holds the start state of the override (5.0, missing for sample 2); y_obs the
+    observation (7.0 at the init, missing for sample 1), the same targets after it."""
+    batch = _rollout_batch()
+    batch["y_obs"] = batch["y_prog"].clone()
+    batch["y_obs"][:, LOOKBACK, ..., 0] = 7.0
+    batch["y_obs"][1, LOOKBACK, ..., 0] = float("nan")
+    batch["y_prog"][:, LOOKBACK, ..., 0] = 5.0
+    batch["y_prog"][2, LOOKBACK, ..., 0] = float("nan")
+    return batch
+
+
+def test_rollout_under_a_state_override_stores_the_observation_and_fills_every_forecast():
+    batch = _state_override_batch()
+
+    preds, obs, filled = _run_rollout_all(
+        _ZeroIncrementModel(),
+        torch.device("cpu"),
+        [batch],
+        ROLLOUT_TD_KEYS,
+        normaliser=None,
+        lookback=LOOKBACK,
+        horizon=HORIZON,
+        replaced_states=[("seviri", "LST")],
+    )
+
+    assert np.all(preds["LST"][[0, 1, 3]] == 5.0)  # started from the override's state
+    assert np.isnan(preds["LST"][2]).all()  # no start state, no forecast
+    assert np.all(obs["LST"][[0, 2, 3], 0] == 7.0)  # lead 0: the observation, not the start state
+    assert np.isnan(obs["LST"][1, 0])
+    expected_targets = batch["y_obs"][:, LOOKBACK + 1 :, 0, 0, 0].numpy()
+    np.testing.assert_array_equal(obs["LST"][:, 1:], expected_targets)
+    assert filled["LST"].tolist() == [True, True, False, True]
+
+
+def test_rollout_without_y_obs_is_unchanged_by_the_new_keyword():
+    batch = _rollout_batch()
+    arguments = (_ZeroIncrementModel(), torch.device("cpu"), [batch], ROLLOUT_TD_KEYS)
+
+    before = _run_rollout_all(*arguments, normaliser=None, lookback=LOOKBACK, horizon=HORIZON)
+    after = _run_rollout_all(*arguments, normaliser=None, lookback=LOOKBACK, horizon=HORIZON, replaced_states=[])
+
+    for first, second in zip(before, after):
+        for var in first:
+            np.testing.assert_array_equal(first[var], second[var])
+    assert not before[2]["LST"].any()

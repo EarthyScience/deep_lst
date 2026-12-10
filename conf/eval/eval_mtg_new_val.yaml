@@ -6,3 +6,9 @@ splits:
     spatial: eval_mtg_new_val   # 500-site spatial holdout anchored on mtg_new
     temporal: test
     anchor: mtg
+
+# What deep_lst/launch.py verifies on this eval set: window sets or single windows of
+# deep_lst/evaluation/masks.py, and the memory of one verify pass.
+verification:
+  windows: [plain, green, fvc, kg]
+  memory: 400G

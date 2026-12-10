@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import xarray as xr
 
-from deep_lst.evaluation_climpred.derive import pooled_mean, solar_hour_month_scores, solar_hour_scores
+from deep_lst.evaluation.derive import pooled_mean, solar_hour_month_scores, solar_hour_scores
 
 LEADS = np.arange(1, 25)
 INITS = pd.date_range("2024-01-01", "2024-02-29T18", freq="6h")

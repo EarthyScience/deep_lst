@@ -1,0 +1,28 @@
+# The patch series: the reference transformer (A0), its full-attention control (A1) and the
+# patched transformer at four lookbacks (B024, B168, B336, B720). Every arm is trained from
+# its own experiment file; this campaign runs inference and verification on all six once
+# they exist. Keys and stages: deep_lst/launch.py.
+#   python -m deep_lst.launch patch_lookback --dry-run
+stages: [compare] #[infer, evaluate]
+runs:
+  - v19_mlp_rollout_smoothl1_h24_full
+  - v19_transformer_rollout_smoothl1_h24_full           # A0
+  - v19_transformer_rollout_smoothl1_h24_full_fullattn  # A1
+  - v19_patchtst_rollout_smoothl1_h24_full_p6_lb024     # B024
+  - v19_patchtst_rollout_smoothl1_h24_full_p6_lb168     # B168
+  - v19_patchtst_rollout_smoothl1_h24_full_p6_lb336     # B336
+  - v19_patchtst_rollout_smoothl1_h24_full_p6_lb720     # B720
+evals: [eval_mtg_new_val]
+
+compare:
+  reference: v19_mlp_rollout_smoothl1_h24_full
+  group_by: [init_hour, init_month, solar_hour]
+  # windows" # [all, kg_arid, kg_arid_day, kg_arid_night]
+  labels:
+    v19_mlp_rollout_smoothl1_h24_full: MLP
+    v19_transformer_rollout_smoothl1_h24_full_fullattn: Transformer (Full Attn)
+    v19_transformer_rollout_smoothl1_h24_full: Transformer (Causal Attn)
+    v19_patchtst_rollout_smoothl1_h24_full_p6_lb024: PatchTST (lb24)
+    v19_patchtst_rollout_smoothl1_h24_full_p6_lb168: PatchTST (lb168)
+    v19_patchtst_rollout_smoothl1_h24_full_p6_lb336: PatchTST (lb336)
+    v19_patchtst_rollout_smoothl1_h24_full_p6_lb720: PatchTST (lb720)
