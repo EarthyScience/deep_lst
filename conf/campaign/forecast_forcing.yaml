@@ -28,8 +28,8 @@ runs:
   - v19_mlp_rollout_smoothl1_h24_full_notcc                   # A, A', B
   - v19_mlp_rollout_smoothl1_h24_full_notcc_ft_ifs_control    # C
   - v19_mlp_rollout_smoothl1_h144_full_notcc_ft_ifs_control   # D
-  - v19_mlp_rollout_smoothl1_h24_full_notcc_ft_era5_degraded  # E
-  - v19_mlp_rollout_smoothl1_h144_full_notcc_ft_era5_degraded # E-long
+  #- v19_mlp_rollout_smoothl1_h24_full_notcc_ft_era5_degraded  # E
+  #- v19_mlp_rollout_smoothl1_h144_full_notcc_ft_era5_degraded # E-long
 evals: [eval_mtg_new_val_jul_aug]
 slurm: {infer: cpu_infer}
 variants:
@@ -54,7 +54,13 @@ variants:
         mode: source
         source: ifs_control
 compare:
-  reference: v19_mlp_rollout_smoothl1_h24_full_notcc   # arm A
+  reference: v19_mlp_rollout_smoothl1_h24_full_notcc/era5_3hourly   # arm A
   metrics: [rmse, bias, skill, acc]   # skill against every baseline of the eval set: clim_smooth, persistence
   days: [1, 2, 3, 4, 5, 6]
   group_by: [init_hour, solar_hour]
+  labels:
+    #v19_mlp_rollout_smoothl1_h24_full_notcc: Reference (1-hrly)
+    v19_mlp_rollout_smoothl1_h24_full_notcc/era5_3hourly: Reference (3-hrly)
+    v19_mlp_rollout_smoothl1_h24_full_notcc/ifs_control: Zero-shot IFS
+    v19_mlp_rollout_smoothl1_h24_full_notcc_ft_ifs_control/ifs_control: Fine-tuning IFS (24 horizon)
+    v19_mlp_rollout_smoothl1_h144_full_notcc_ft_ifs_control/ifs_control: Fine-tuning IFS (144 horizon)
