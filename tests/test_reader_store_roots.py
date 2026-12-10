@@ -1,15 +1,18 @@
 """The statistics script and the baselines with the configured stores and store roots."""
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from omegaconf import OmegaConf
 
 from deep_lst import stores
 from deep_lst.baselines.era5land import Era5LandExtractor
-from deep_lst.stores import T1H, CubeReader
+from deep_lst.stores import T1D, T1H, CubeReader
+from deep_lst.utils import full_store, spatial
 from deep_lst.utils.io import ExperimentPaths, load_computed_stats, load_inc_variances
 from deep_lst.utils.statistics import read_variable_statistics
-from scripts.assets import compute_statistics
+from scripts.assets import compute_statistics, run_baselines
 
 
 class TinyLSTReader(CubeReader):
@@ -95,3 +98,37 @@ def test_baseline_attributes_come_from_the_variable_table():
     assert extractor._metadata_attrs("unlisted") == dict(
         variable="unlisted", units="", long_name="unlisted", test_year="2024"
     )
+
+
+def test_baselines_read_the_selected_paths_profile():
+    config = run_baselines.build_config("gobabeb", "local")
+    paths = ExperimentPaths.from_config(config["paths"])
+    assert paths.product_root == Path("data")
+    assert paths.preload_cache_root == Path("cache/local")
+    assert config["test_dataset"]["spatial"] == "eval_gobabeb"
+
+
+def test_full_store_reads_the_selection_stores_and_grids_from_the_same_paths(tmp_path, monkeypatch, hourly_store):
+    monkeypatch.setitem(stores.READERS, "synthetic_hourly", TinyLSTReader)
+    sources = {"seviri": {"stores": {"synthetic_hourly": ["LST"]}}}
+    monkeypatch.setattr(full_store, "default_sources", lambda: sources)
+    monkeypatch.setattr(spatial, "default_sources", lambda: sources)
+    paths = ExperimentPaths(
+        assets_root=tmp_path / "chosen-assets",
+        product_root=tmp_path / "unused-root",
+        store_roots={"synthetic_hourly": str(hourly_store.path.parent)},
+    )
+    rows = [3, 19]
+    selection = paths.spatial_indices_path("tiny")
+    selection.parent.mkdir(parents=True)
+    np.savez(selection, src_indices=rows)
+    day = T1D.date_to_index("2016-01-01")
+
+    columns, unique_rows, inverse, anchors = full_store.load_store_columns(
+        "seviri", "tiny", {"data": ["LST"]}, anchor="seviri", day_range=(day, day + 1), num_workers=1, paths=paths
+    )
+    expected = hourly_store.values["LST"][:24].reshape(24, -1)[:, rows].T
+    np.testing.assert_array_equal(columns["data"][:, :, 0].numpy(), expected)
+    np.testing.assert_array_equal(unique_rows, rows)
+    np.testing.assert_array_equal(inverse, [0, 1])
+    np.testing.assert_array_equal(anchors, rows)

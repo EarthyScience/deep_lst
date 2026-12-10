@@ -62,9 +62,12 @@ be edited.
 
 ### Data and cache paths
 
-`conf/paths.yaml` is the shared file for the data and preload-cache locations. Training,
-fine-tuning, inference, the analyses, statistics and baseline generation read it from the
-current checkout. `product_root` is the common directory of the stores; every store is read
+Training, fine-tuning, inference, the analyses, statistics and baseline generation select
+a paths profile. The default `paths=bgc` reads the site settings from `conf/paths.yaml`.
+Use `paths=local` for stores under `./data` and a separate cache at `./cache/local`.
+The baseline script uses `--paths local`.
+
+`product_root` is the common directory of the stores; every store is read
 from `<product_root>/<store name>.zarr`. Add an entry to `store_roots` for a store that lives
 elsewhere:
 
@@ -77,11 +80,14 @@ Here the LST store is read from the separate directory and all other stores from
 `product_root`. A null entry explicitly selects the common root. The store names of every
 modality are in `conf/sources/product.yaml` (section 3.1).
 
-If `preload_cache_root` is unset, the cache uses `DEEP_LST_CACHE_ROOT` when nonempty,
-otherwise `<preload_cache_parent>/<user>/tmp`. The login name is used when `USER` is unset
-or empty. Relative paths are resolved from the working directory.
+Set `preload_cache_root` in the paths config or override it on the command line.
+The BGC default is `./cache`. The previous per-user scratch directory and
+`DEEP_LST_CACHE_ROOT` are no longer selected automatically. To keep using an existing
+product-store cache, set `preload_cache_root` to its directory. Relative paths start at
+the working directory.
 
 ```
+uv run python deep_lst/train.py paths=local
 uv run python deep_lst/train.py paths.product_root=/data/stores paths.preload_cache_root=/scratch/deep_lst-cache
 uv run python scripts/assets/compute_statistics.py modality=seviri +paths.store_roots.seviri_product_hourly_lst=/data/other
 ```

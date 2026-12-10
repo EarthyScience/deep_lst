@@ -42,6 +42,12 @@ def paths(tmp_path):
     return ExperimentPaths(experiment_root=tmp_path / "experiments")
 
 
+def configured_memory(eval_name):
+    """The memory of one verify pass, read from the eval file and not through the launcher."""
+    eval_config = OmegaConf.load(CONF_DIR / "eval" / f"{eval_name}.yaml")
+    return eval_config.verification.memory
+
+
 def new_run_campaign():
     return {"stages": list(ALL_STAGES), "runs": [EXAMPLE], "evals": [HOLDOUT, "train_mtg_new"]}
 
@@ -169,7 +175,7 @@ def test_jobs_of_a_new_run(paths):
 
     verify_init = by_name[f"vinit_{EXAMPLE}_{HOLDOUT}"]
     assert verify_init.after == [infer.name]
-    assert verify_init.memory == "320G"
+    assert verify_init.memory == configured_memory(HOLDOUT)
 
     evaluate = by_name[f"eval_{EXAMPLE}_{HOLDOUT}"]
     assert evaluate.command == ["python3", "-m", "deep_lst.evaluate", "--experiment", EXAMPLE, "--eval_name", HOLDOUT]
@@ -189,7 +195,7 @@ def test_sbatch_line_carries_profile_memory_and_dependency(paths):
     command = launch.sbatch_command(verify_init, {f"infer_{EXAMPLE}_{HOLDOUT}": "123"})
 
     assert "--partition=big" in command
-    assert "--mem=320G" in command
+    assert f"--mem={configured_memory(HOLDOUT)}" in command
     assert "--dependency=afterok:123" in command
     job_script = command.index(launch.JOB_SCRIPT)
     assert command[job_script + 1 : job_script + 4] == ["python3", "-m", "deep_lst.evaluation.verif_init"]

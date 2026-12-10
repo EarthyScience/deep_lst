@@ -17,8 +17,6 @@ from deep_lst.utils.io import ExperimentPaths, load_computed_stats, stats_spatia
 # Modality carrying the global time features (doy/hod); the finest / target grid.
 _ANCHOR_MODALITY = "seviri"
 
-PATHS = ExperimentPaths()
-
 # time_indices_*.npz are hours since the data start (2016-01-01); the stores are indexed on the
 # 1970 epoch, so a time index must be shifted by this offset to address the store.
 # FLAGGED for later: cleaner to regenerate the indices as absolute T1H (see migration notes).
@@ -56,7 +54,7 @@ def load_samples(
 def _load_anchor_ids(spatial_name, paths=None):
     """Anchor cell ids for a split: global MTG ids for training, seviri equiangular pixels
     for an eval holdout region."""
-    paths = paths or PATHS
+    paths = paths or ExperimentPaths()
     return np.sort(np.load(paths.spatial_indices_path(spatial_name))["src_indices"].astype(np.int64))
 
 
@@ -218,7 +216,7 @@ class MultimodalDataset(Dataset):
         read (deep_lst/dataset/preload.py). Columns depend only on (anchors, stores), not the
         temporal split, so this runs once — a full-axis cache per split would not fit in RAM.
         """
-        paths = paths or PATHS
+        paths = paths or ExperimentPaths()
         spatial_name = kwargs["spatial"]
         stats_tag = stats_spatial(kwargs)
         anchor_ids = _load_anchor_ids(spatial_name, paths)
@@ -276,7 +274,7 @@ class MultimodalDataset(Dataset):
     @classmethod
     def from_modalities(cls, modality_ids, shared, paths=None, **kwargs):
         """Build one split's dataset from the shared preloaded columns + this split's anchors."""
-        paths = paths or PATHS
+        paths = paths or ExperimentPaths()
         stats_tag = stats_spatial(kwargs)
         computed_stats = {m: load_computed_stats(paths.stats_zarr_path(m, stats_tag)) for m in modality_ids}
 

@@ -37,41 +37,44 @@ class LitDataModule(pl.LightningDataModule):
         return MultimodalDataset.from_modalities(modality_ids, shared, paths=self.paths, **split_kwargs)
 
     def train_dataloader(self):
+        num_workers = self.kwargs["training"]["num_workers"]
         return DataLoader(
             self.train_dataset,
             batch_size=self.kwargs["training"]["batch_size"],
             shuffle=True,
-            num_workers=self.kwargs["training"]["num_workers"],
+            num_workers=num_workers,
             pin_memory=self.kwargs["training"]["pin_memory"],
-            prefetch_factor=self.kwargs["training"]["prefetch_factor"],
-            persistent_workers=True,
+            prefetch_factor=self.kwargs["training"]["prefetch_factor"] if num_workers else None,
+            persistent_workers=num_workers > 0,
             drop_last=True,
-            multiprocessing_context="fork",
+            multiprocessing_context="fork" if num_workers else None,
             collate_fn=self.collate_fn,
         )
 
     def val_dataloader(self):
+        num_workers = self.kwargs["training"]["num_workers"]
         return DataLoader(
             self.val_dataset,
             batch_size=self.kwargs["training"]["batch_size"],
             shuffle=False,
-            num_workers=self.kwargs["training"]["num_workers"],
+            num_workers=num_workers,
             pin_memory=self.kwargs["training"]["pin_memory"],
-            prefetch_factor=self.kwargs["training"]["prefetch_factor"],
+            prefetch_factor=self.kwargs["training"]["prefetch_factor"] if num_workers else None,
             drop_last=True,
-            multiprocessing_context="fork",
+            multiprocessing_context="fork" if num_workers else None,
             collate_fn=self.collate_fn,
         )
 
     def test_dataloader(self):
+        num_workers = self.kwargs["training"]["num_workers"]
         return DataLoader(
             self.test_dataset,
             batch_size=self.kwargs["training"]["batch_size"],
             shuffle=False,
-            num_workers=self.kwargs["training"]["num_workers"],
+            num_workers=num_workers,
             pin_memory=self.kwargs["training"]["pin_memory"],
-            prefetch_factor=self.kwargs["training"]["prefetch_factor"],
+            prefetch_factor=self.kwargs["training"]["prefetch_factor"] if num_workers else None,
             drop_last=True,
-            multiprocessing_context="fork",
+            multiprocessing_context="fork" if num_workers else None,
             collate_fn=self.collate_fn,
         )

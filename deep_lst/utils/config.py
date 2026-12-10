@@ -264,8 +264,9 @@ def experiment_name(config: dict, choices: dict) -> str:
 
 
 def validate_config(config: dict) -> None:
-    """Fail on an objective that the chosen data option cannot serve, or on a lookback the
-    patched transformer cannot cut into patches, before any data is read."""
+    """Fail on an objective that the chosen data option cannot serve, on a lookback the
+    patched transformer cannot cut into patches, or on invalid loader settings, before any
+    data is read."""
     keys = get_keys_from_config(split_views(config)["train"])
     prognostic_keys = keys["prognostic_keys"]
     diagnostic_keys = keys["diagnostic_keys"]
@@ -295,6 +296,14 @@ def validate_config(config: dict) -> None:
                 f"model=patchtst needs a lookback that is a multiple of the patch size; got "
                 f"window.lookback={lookback}, model.patch_size={patch_size}"
             )
+
+    training = config["training"]
+    batch_size = training.get("batch_size")
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError(f"training.batch_size must be a positive integer (got {batch_size!r})")
+    num_workers = training.get("num_workers")
+    if type(num_workers) is not int or num_workers < 0:
+        raise ValueError(f"training.num_workers must be a non-negative integer (got {num_workers!r})")
 
 
 def get_keys_from_config(dataset_config):
