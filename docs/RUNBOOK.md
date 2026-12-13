@@ -234,9 +234,10 @@ inputs reuse it, unless the `data=` option adds a modality, as `full_glofas` doe
 "precache" command: the first training or inference job on a selection builds the cache as a
 side effect, all later jobs load it in seconds.
 
-**Race condition:** two jobs that start on the same missing cache both write the same
-`<cache>.tmp` and one of them crashes with `FileNotFoundError`. Run one job first (a
-`smoke=true` run is enough to warm the cache), or chain jobs with `sbatch --dependency=afterany:<jobid>`.
+**Concurrent cache builds:** each writer stages its own file and publishes it only after
+the write completes. Jobs can still build the same missing cache concurrently. Run one job
+first (a `smoke=true` run is enough to warm the cache), or chain jobs with
+`sbatch --dependency=afterany:<jobid>` to avoid duplicate work.
 
 Old caches are never deleted automatically; watch your tscratch quota.
 
@@ -455,8 +456,8 @@ For the launcher this is the stage `infer`: one job per run and evaluation set w
 deep; name it under `slurm:` in the launch block.
 Output: `experiments/<run>/<version>/results/<eval>/forecast.zarr`; a variant of the inference
 writes to a folder of its own (section 5.9). The inference preload
-cache is keyed on the evaluation set, so the first job per set builds it (same race caveat as
-training). Use a validation-period evaluation set for model selection and keep the test-year
+cache is keyed on the evaluation set. Warm it with one job per set to avoid building it
+more than once. Use a validation-period evaluation set for model selection and keep the test-year
 sets for final numbers.
 
 ### 5.6 Verification

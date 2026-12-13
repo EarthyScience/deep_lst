@@ -2,6 +2,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from uuid import uuid4
 
 import numpy as np
 import torch
@@ -265,9 +266,12 @@ class MultimodalDataset(Dataset):
         shared["anchor_ids"] = anchor_ids
         shared["spatial"] = spatial_name
         print(f"Saving preload cache {cache_path}")
-        temporary_path = cache_path.with_suffix(".tmp")
-        torch.save(shared, temporary_path)
-        temporary_path.rename(cache_path)  # atomic-ish: never leaves a half-written cache behind
+        temporary_path = cache_path.with_suffix(f".{uuid4().hex}.tmp")
+        try:
+            torch.save(shared, temporary_path)
+            temporary_path.replace(cache_path)
+        finally:
+            temporary_path.unlink(missing_ok=True)
         shared["fingerprint"] = fingerprint
         return shared
 

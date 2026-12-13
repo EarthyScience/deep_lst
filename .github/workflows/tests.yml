@@ -27,3 +27,22 @@ jobs:
 
       - name: Run tests
         run: .venv/bin/python -m pytest tests/ -v
+
+      - name: Smoke test installed wheel
+        run: |
+          uv build --wheel --out-dir "$RUNNER_TEMP/deeplst-wheel"
+          uv pip install --reinstall --no-deps "$RUNNER_TEMP"/deeplst-wheel/*.whl
+          cd "$RUNNER_TEMP"
+          "$GITHUB_WORKSPACE/.venv/bin/python" - <<'PY'
+          import sys
+          from pathlib import Path
+
+          import deep_lst
+          from deep_lst.utils.io import ExperimentPaths, default_sources
+
+          assert Path(deep_lst.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
+          assert default_sources()
+          paths = ExperimentPaths.from_config({"product_root": "."})
+          assert paths.product_store_path("sample") == Path("sample.zarr")
+          print("Installed DeepLST:", deep_lst.__file__)
+          PY

@@ -169,8 +169,8 @@ not from `develop`.
 
 ## 3. Gotchas
 
-- `FileNotFoundError: ... .tmp` at start-up: the preload-cache race (`docs/RUNBOOK.md`, section 4.6). Run the first job
-  on a new selection or evaluation set alone.
+- Concurrent first jobs can build the same preload cache separately (`docs/RUNBOOK.md`, section 4.6). Run one job
+  first to avoid duplicate work.
 - `FileNotFoundError` / missing group for `<modality>_stats_<sel>.zarr`: statistics not yet
   computed for that selection (`docs/RUNBOOK.md`, section 4.4).
 - Job dies immediately with no log: `scripts/out/` does not exist.
