@@ -77,7 +77,7 @@ def baseline_cube(path, initilised):
         raise ValueError(
             f"{path} spans {times[0]} to {times[-1]}, no valid time of the forecast: a baseline of another year?"
         )
-    series_values = payload(series).values.astype(np.float32)  # LST for clim/persistence, skt for era5land
+    series_values = payload(series).values.astype(np.float32, copy=False)  # LST for clim/persistence, skt for era5land
     return hourly_gather(times, series_values, valid)
 
 

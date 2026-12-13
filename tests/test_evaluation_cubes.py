@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import xarray as xr
 
-from deep_lst.evaluation.cubes import series_at_pixel
+from deep_lst.evaluation import cubes
 
 
 @pytest.mark.parametrize(("time_name", "pixel"), [("time", 0), ("valid_time", 5), ("time", -1)])
@@ -31,7 +31,7 @@ def test_series_at_pixel_reads_only_its_spatial_chunk(time_name, pixel):
     expected = np.array([[np.nan, values[0, pixel], np.nan], [values[1, pixel], values[3, pixel], np.nan]])
 
     with dask.config.set(scheduler="synchronous"):
-        result = series_at_pixel(dataset, valid_times, pixel)
+        result = cubes.series_at_pixel(dataset, valid_times, pixel)
 
     np.testing.assert_array_equal(result, expected)
     assert result.dtype == np.float32
@@ -48,6 +48,25 @@ def test_series_at_pixel_keeps_the_same_result_for_an_eager_array():
         coords={"valid_time": times},
         attrs={"variable": "skt"},
     )
-    result = series_at_pixel(dataset, times.reshape(1, 3), 1)
+    result = cubes.series_at_pixel(dataset, times.reshape(1, 3), 1)
     np.testing.assert_array_equal(result, [[11, np.nan, 15]])
     assert result.dtype == np.float32
+
+
+@pytest.mark.parametrize("dtype", [np.float32, np.float64, np.int16])
+def test_baseline_cube_retains_values_without_copying_float32(monkeypatch, dtype):
+    values = np.array([[10, 11], [12, 13], [14, 15]], dtype=dtype)
+    times = np.arange("2023-01-01T00", "2023-01-01T03", dtype="datetime64[h]")
+    source = xr.Dataset({"skt": (("valid_time", "pixel"), values)}, coords={"valid_time": times})
+    initialised = xr.Dataset(coords={"init": times[[0, 2]], "lead": [0, 1]})
+    hourly_gather = cubes.hourly_gather
+
+    def gather(times, series, valid_times):
+        assert series.dtype == np.float32
+        assert np.shares_memory(values, series) == (dtype == np.float32)
+        return hourly_gather(times, series, valid_times)
+
+    monkeypatch.setattr(cubes.xr, "open_dataset", lambda path: source)
+    monkeypatch.setattr(cubes, "hourly_gather", gather)
+    result = cubes.baseline_cube("unused.nc", initialised)
+    np.testing.assert_array_equal(result, [[[10, 11], [12, 13]], [[14, 15], [np.nan, np.nan]]])
