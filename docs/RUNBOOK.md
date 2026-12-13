@@ -598,6 +598,15 @@ The step `figures` reads the products only and can be repeated on the login node
 the months of a study come from the evaluation, not from the analysis: set
 `evaluate: {months: [...]}` next to the analysis.
 
+To refresh sensitivity scores from the existing reference and perturbed forecast stores, run
+the forecast step with `sensitivity.score_only=true`. It scores every existing perturbed
+store in each configured block. The variables list controls which inputs to perturb when
+generating forecasts.
+
+```
+python deep_lst/analyse.py analyses=sensitivity experiment=<run> step=forecast sensitivity.score_only=true
+```
+
 Figures and tables over several runs, for example seeds, are not launched; for the sensitivity:
 
 ```

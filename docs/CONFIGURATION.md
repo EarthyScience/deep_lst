@@ -575,6 +575,7 @@ with forecasts started at 00 UTC only (`splits.test.init_hours: [0]`) and 12 loa
 | `sensitivity.variables` | `null` | inputs to perturb, as `["<modality>.<variable>", ...]`. `null` = every input that is read from a store and varies in time. |
 | `sensitivity.seed` | `0` | random seed of the shuffle |
 | `sensitivity.score` | `true` | score the perturbed forecasts against the run's own forecast after writing them |
+| `sensitivity.score_only` | `false` | score existing perturbed forecasts in the configured blocks without loading the model or writing forecasts |
 
 ### 6.2 `drought`
 

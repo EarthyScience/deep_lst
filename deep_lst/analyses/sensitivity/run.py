@@ -28,9 +28,14 @@ from .scores import collect
 
 def forecast(cfg):
     paths = ExperimentPaths.from_config(cfg.get("paths"))
-    config = load_run_config(cfg, paths)
     settings = cfg.sensitivity
+    if settings.get("score_only", False):
+        for block in settings.blocks:
+            out_dir = sensitivity_dir(paths, cfg.experiment, cfg.version, cfg.eval_name, settings.method, block)
+            collect(paths, cfg.experiment, cfg.version, cfg.eval_name, out_dir)
+        return
 
+    config = load_run_config(cfg, paths)
     inference = PerturbedInference(cfg, config, paths=paths)
     if settings.variables is None:
         variables = stored_inputs(config, inference.shared["var_names"])
