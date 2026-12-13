@@ -26,7 +26,8 @@ def series_at_pixel(dataset, valid_times, pixel):
     Same indexing as baseline_cube, taken at a single pixel so the full-store cube is
     never built for a two-site figure."""
     times = dataset["valid_time"].values if "valid_time" in dataset.coords else dataset["time"].values
-    values = payload(dataset).values[:, pixel]
+    series = payload(dataset)
+    values = series.isel({series.dims[1]: pixel}).values
     return hourly_gather(times, values, valid_times)
 
 
