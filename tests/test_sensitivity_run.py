@@ -40,7 +40,8 @@ def test_sensitivity_forecast_dispatch(monkeypatch, overrides, infer, score):
     monkeypatch.setattr(run, "load_run_config", load_config)
     monkeypatch.setattr(run, "PerturbedInference", inference)
     monkeypatch.setattr(run, "collect", collect)
-    monkeypatch.setattr(run, "perturbed_stores", Mock())
+    stores = Mock(return_value=[Path("seviri.LST.zarr")])
+    monkeypatch.setattr(run, "perturbed_stores", stores)
 
     run.forecast(cfg)
 
@@ -55,8 +56,10 @@ def test_sensitivity_forecast_dispatch(monkeypatch, overrides, infer, score):
         load_config.assert_not_called()
         inference.assert_not_called()
     if score:
+        kwargs = {} if infer else {"stores": stores.return_value}
         assert collect.call_args_list == [
-            call(paths, "demo", cfg.version, cfg.eval_name, analysis_dir / f"permute_days_{block}") for block in blocks
+            call(paths, "demo", cfg.version, cfg.eval_name, analysis_dir / f"permute_days_{block}", **kwargs)
+            for block in blocks
         ]
     else:
         collect.assert_not_called()

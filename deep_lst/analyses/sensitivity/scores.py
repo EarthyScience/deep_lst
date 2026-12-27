@@ -111,11 +111,12 @@ def perturbed_stores(out_dir, variables=None):
     return stores
 
 
-def collect(paths, experiment, version, eval_name, out_dir, windows=WINDOWS):
+def collect(paths, experiment, version, eval_name, out_dir, windows=WINDOWS, *, stores=None):
     """Score every <modality>.<variable>.zarr in out_dir against the run's forecast.zarr."""
     reference_path = paths.results_dir(experiment, version, eval_name) / "forecast.zarr"
     check_forecast(reference_path)
-    stores = perturbed_stores(out_dir)
+    if stores is None:
+        stores = perturbed_stores(out_dir)
     forecast = xr.open_dataset(reference_path)
     reference = prepare_initialised(forecast)
     observed = obs_cube(obs_series(forecast), reference)
@@ -124,6 +125,7 @@ def collect(paths, experiment, version, eval_name, out_dir, windows=WINDOWS):
         reference_amplitude = amplitude_errors(reference["LST"], observed)
     per_variable = []
     for path in stores:
+        check_forecast(path)
         perturbed = prepare_initialised(xr.open_dataset(path))["LST"]
         per_variable.append(score_cube(reference, observed, perturbed, windows, reference_amplitude))
     scores = xr.concat(per_variable, dim="variable").assign_coords(variable=[path.stem for path in stores])

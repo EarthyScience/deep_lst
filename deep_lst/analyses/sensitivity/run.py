@@ -7,8 +7,8 @@ forecast  Data: the run's saved config.yml and best checkpoint; the eval dataset
           input at a time are shuffled per cell in the preloaded columns (perturb.permute_days),
           within calendar months (month: day-to-day anomalies only) or across the whole record
           (all: seasonal cycle too); every other input stays as it is. One forecast store per
-          input, <method>_<block>/<modality>.<variable>.zarr; an existing store is kept, so a
-          killed job can be submitted again. Then scores.collect compares every store with the
+          input, <method>_<block>/<modality>.<variable>.zarr. Completed stores are kept.
+          Check interrupted writes before retrying. Then scores.collect compares every store with the
           run's own forecast.zarr: scores.nc (per pixel) and summary.csv (pooled per solar
           window and forecast day). About 2 h per block on 64 cores for 15 inputs at 00 UTC
           inits (measured 2026-10-22).
@@ -30,14 +30,12 @@ def forecast(cfg):
     paths = ExperimentPaths.from_config(cfg.get("paths"))
     settings = cfg.sensitivity
     if settings.get("score_only", False):
-        folders = [
-            sensitivity_dir(paths, cfg.experiment, cfg.version, cfg.eval_name, settings.method, block)
-            for block in settings.blocks
-        ]
-        for out_dir in folders:  # Check all blocks before replacing any scores.
-            perturbed_stores(out_dir, settings.variables)
-        for out_dir in folders:
-            collect(paths, cfg.experiment, cfg.version, cfg.eval_name, out_dir)
+        blocks = []
+        for block in settings.blocks:  # Check all blocks before replacing any scores.
+            out_dir = sensitivity_dir(paths, cfg.experiment, cfg.version, cfg.eval_name, settings.method, block)
+            blocks.append((out_dir, perturbed_stores(out_dir, settings.variables)))
+        for out_dir, stores in blocks:
+            collect(paths, cfg.experiment, cfg.version, cfg.eval_name, out_dir, stores=stores)
         return
 
     config = load_run_config(cfg, paths)
