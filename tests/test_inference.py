@@ -563,7 +563,8 @@ def test_write_init_times_filled_flag_sparse():
 # ── rechunk_store ─────────────────────────────────────────────────────────────
 
 
-def test_interrupted_forecast_and_retry(tmp_path, monkeypatch):
+@pytest.fixture
+def write_forecast(monkeypatch):
     monkeypatch.setattr("deep_lst.inference.forecast.StatsZarrNormalizer", lambda path: None)
     forecast = Forecast(
         model=None,
@@ -584,12 +585,16 @@ def test_interrupted_forecast_and_retry(tmp_path, monkeypatch):
             assert not (path / "_SUCCESS").exists()
             forecast.rechunk_store(path)
 
+    return write
+
+
+def test_interrupted_forecast_and_retry(tmp_path, write_forecast):
     path = tmp_path / "forecast.zarr"
     clean = tmp_path / "clean.zarr"
-    write(clean, 2)
-    write(path, 2)
+    write_forecast(clean, 2)
+    write_forecast(path, 2)
     with pytest.raises(RuntimeError, match="init_time 1/2"):
-        write(path, 1)
+        write_forecast(path, 1)
     with xr.open_zarr(path) as partial:
         assert partial.LST_pred.shape == (2, 3, 2)
     assert not (path / "_SUCCESS").exists()
@@ -599,19 +604,26 @@ def test_interrupted_forecast_and_retry(tmp_path, monkeypatch):
     # Keep the failed attempt for inspection, then retry in a fresh destination.
     path.rename(tmp_path / "failed")
     (tmp_path / "forecast.zarr.incomplete").rename(tmp_path / "failed.incomplete")
-    write(path, 2)
+    write_forecast(path, 2)
     assert check_forecast(path)
     with xr.open_zarr(path) as actual, xr.open_zarr(clean) as expected:
         xr.testing.assert_identical(actual, expected)
         assert actual.LST_pred.isel(pixel=1).isnull().all()
 
 
-def test_failed_rechunk_cannot_leave_a_reusable_forecast(tmp_path):
+def test_failed_rechunk_cannot_leave_a_reusable_forecast(tmp_path, monkeypatch, write_forecast):
     path = tmp_path / "forecast.zarr"
-    with pytest.raises(OSError, match="rename failed"), writing_forecast(path):
+
+    def fail_rename(source, target):
+        assert target == path and not path.exists()
         with pytest.raises(RuntimeError, match="being written"), writing_forecast(path):
             pytest.fail("second writer started")
         raise OSError("rename failed")
+
+    monkeypatch.setattr(type(path), "rename", fail_rename)
+    with pytest.raises(OSError, match="rename failed"):
+        write_forecast(path, 2)
+    assert (tmp_path / "forecast.zarr.rechunk.tmp").is_dir()
     with pytest.raises(RuntimeError, match="interrupted"):
         check_forecast(path, allow_missing=True)
 
