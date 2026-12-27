@@ -21,6 +21,7 @@ from deep_lst.evaluation.cubes import obs_cube, obs_series, prepare_initialised
 from deep_lst.evaluation.masks import MASKS, solar_hour_mask
 from deep_lst.evaluation.stats import amplitude_cells
 from deep_lst.evaluation.verif_cell import AMPLITUDE_WINDOW, PEAK_HOURS, TROUGH_HOURS
+from deep_lst.utils.io import check_forecast
 
 WINDOWS = ("all", "day", "night", AMPLITUDE_WINDOW)
 
@@ -95,15 +96,32 @@ def summary(scores):
     return table.to_dataframe().reset_index()
 
 
+def perturbed_stores(out_dir, variables=None):
+    """Named inputs must exist, but all stores in the block contribute to the scores."""
+    for pending in out_dir.glob("*.zarr.incomplete"):
+        check_forecast(pending.with_suffix(""))  # also during the rechunk directory swap
+    stores = sorted(out_dir.glob("*.zarr"))
+    for name in variables or ():
+        if out_dir / f"{name}.zarr" not in stores:
+            raise FileNotFoundError(f"Missing forecast for {name} in {out_dir}")
+    if not stores:
+        raise FileNotFoundError(f"No perturbed forecasts in {out_dir}")
+    for path in stores:
+        check_forecast(path)
+    return stores
+
+
 def collect(paths, experiment, version, eval_name, out_dir, windows=WINDOWS):
     """Score every <modality>.<variable>.zarr in out_dir against the run's forecast.zarr."""
-    forecast = xr.open_dataset(paths.forecast_path(experiment, version, eval_name))
+    reference_path = paths.results_dir(experiment, version, eval_name) / "forecast.zarr"
+    check_forecast(reference_path)
+    stores = perturbed_stores(out_dir)
+    forecast = xr.open_dataset(reference_path)
     reference = prepare_initialised(forecast)
     observed = obs_cube(obs_series(forecast), reference)
     reference_amplitude = None
     if AMPLITUDE_WINDOW in windows:
         reference_amplitude = amplitude_errors(reference["LST"], observed)
-    stores = sorted(out_dir.glob("*.zarr"))
     per_variable = []
     for path in stores:
         perturbed = prepare_initialised(xr.open_dataset(path))["LST"]

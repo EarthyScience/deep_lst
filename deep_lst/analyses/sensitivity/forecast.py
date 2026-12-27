@@ -10,7 +10,7 @@ from deep_lst.dataset.collator import Collator
 from deep_lst.dataset.dataset import MultimodalDataset
 from deep_lst.inference import Forecast
 from deep_lst.utils.config import get_keys_from_config, get_packing_keys, load_model, split_views
-from deep_lst.utils.io import writing_forecast
+from deep_lst.utils.io import check_forecast, writing_forecast
 
 from .perturb import STATIC_LEAVES, locate, perturbed
 
@@ -86,7 +86,7 @@ class PerturbedInference:
         out_dir.mkdir(parents=True, exist_ok=True)
         for modality, variable in variables:
             path = out_dir / f"{modality}.{variable}.zarr"
-            if path.exists():
+            if check_forecast(path, allow_missing=True):
                 print(f"skip {path.name}: exists")
                 continue
             print(f"perturbing {modality}.{variable} ({method}, block={block}, seed={seed})")

@@ -3,8 +3,10 @@ from unittest.mock import Mock, call
 
 import pytest
 from hydra import compose, initialize_config_dir
+from omegaconf import OmegaConf
 
 from deep_lst.analyses.sensitivity import run
+from deep_lst.analyses.sensitivity.scores import collect, perturbed_stores
 from deep_lst.utils.io import CONF_DIR, ExperimentPaths
 
 
@@ -38,6 +40,7 @@ def test_sensitivity_forecast_dispatch(monkeypatch, overrides, infer, score):
     monkeypatch.setattr(run, "load_run_config", load_config)
     monkeypatch.setattr(run, "PerturbedInference", inference)
     monkeypatch.setattr(run, "collect", collect)
+    monkeypatch.setattr(run, "perturbed_stores", Mock())
 
     run.forecast(cfg)
 
@@ -57,3 +60,50 @@ def test_sensitivity_forecast_dispatch(monkeypatch, overrides, infer, score):
         ]
     else:
         collect.assert_not_called()
+
+
+def test_score_only_checks_all_blocks_before_replacing_scores(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    cfg = OmegaConf.create(
+        {
+            "experiment": "demo",
+            "version": "version_0",
+            "eval_name": "demo_eval",
+            "sensitivity": {
+                "score_only": True,
+                "blocks": ["month", "all"],
+                "method": "permute_days",
+                "variables": ["seviri.LST"],
+            },
+        }
+    )
+    paths = ExperimentPaths.from_config(None)
+    base = paths.analysis_dir(cfg.experiment, cfg.version, "sensitivity", cfg.eval_name)
+    month = base / "permute_days_month"
+    for name in ("seviri.LST", "era5_land.swvl1"):
+        store = month / f"{name}.zarr"
+        store.mkdir(parents=True)
+        (store / "zarr.json").touch()
+        (store / "_SUCCESS").touch()
+    assert len(perturbed_stores(month, cfg.sensitivity.variables)) == 2
+    score = Mock()
+    monkeypatch.setattr(run, "collect", score)
+    with pytest.raises(FileNotFoundError, match="seviri.LST.*permute_days_all"):
+        run.forecast(cfg)
+    score.assert_not_called()
+
+    (store / "_SUCCESS").unlink()
+    with pytest.raises(RuntimeError, match="Cannot confirm completion"):
+        run.forecast(cfg)
+    score.assert_not_called()
+
+
+def test_missing_reference_empty_block_and_interrupted_swap(tmp_path):
+    paths = ExperimentPaths(experiment_root=tmp_path)
+    with pytest.raises(FileNotFoundError, match="forecast.zarr"):
+        collect(paths, "demo", "version_0", "test", tmp_path)
+    with pytest.raises(FileNotFoundError, match="No perturbed forecasts"):
+        perturbed_stores(tmp_path)
+    (tmp_path / "seviri.LST.zarr.incomplete").touch()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        perturbed_stores(tmp_path)

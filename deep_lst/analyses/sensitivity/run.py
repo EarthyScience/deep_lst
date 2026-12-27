@@ -23,15 +23,20 @@ from deep_lst.utils import ExperimentPaths
 
 from .figures import draw_figures
 from .forecast import PerturbedInference, sensitivity_dir, stored_inputs
-from .scores import collect
+from .scores import collect, perturbed_stores
 
 
 def forecast(cfg):
     paths = ExperimentPaths.from_config(cfg.get("paths"))
     settings = cfg.sensitivity
     if settings.get("score_only", False):
-        for block in settings.blocks:
-            out_dir = sensitivity_dir(paths, cfg.experiment, cfg.version, cfg.eval_name, settings.method, block)
+        folders = [
+            sensitivity_dir(paths, cfg.experiment, cfg.version, cfg.eval_name, settings.method, block)
+            for block in settings.blocks
+        ]
+        for out_dir in folders:  # Check all blocks before replacing any scores.
+            perturbed_stores(out_dir, settings.variables)
+        for out_dir in folders:
             collect(paths, cfg.experiment, cfg.version, cfg.eval_name, out_dir)
         return
 
