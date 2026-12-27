@@ -11,6 +11,7 @@ import torch
 
 from deep_lst import stores
 from deep_lst.dataset import preload
+from deep_lst.dataset.dataset import MultimodalDataset
 from deep_lst.dataset.preload import preload_modalities, preload_modality, variable_stores
 from deep_lst.stores import T1D, T1H, CubeReader, LatLonGrid
 from deep_lst.utils.io import ExperimentPaths
@@ -256,3 +257,27 @@ def test_preload_modalities_returns_the_parts_of_the_shared_preload(paths, tmp_p
     )
     expected = (raw["columns"]["ground"]["data_static"] - 1000.0) / 0.5
     assert torch.allclose(normalised["columns"]["ground"]["data_static"], expected)
+
+
+def test_cached_preload_follows_changed_anchor_ids_and_matches_a_fresh_read(paths, tmp_path):
+    source = {"stores": {"synthetic_static": ["DEM"]}, "load": {"data_static": ["DEM"]}}
+    stats = {"variables": ["DEM"], "mean": [1000.0], "std": [0.5], "min": [0.0], "max": [0.0]}
+    write_statistics(paths.stats_zarr_path("ground", "tiny"), {"data_static": stats})
+    indices = paths.spatial_indices_path("tiny")
+    indices.parent.mkdir(parents=True)
+
+    def read():
+        shared = MultimodalDataset.preload_shared(
+            ["ground"], paths=paths, spatial="tiny", stats_spatial="tiny", anchor="ground", ground=source
+        )
+        return shared["columns"]["ground"]["data_static"][:, 0]
+
+    paths.preload_cache_root = tmp_path / "cache"
+    np.savez(indices, src_indices=[19, 3])
+    torch.testing.assert_close(read(), torch.tensor([6.0, 18.0]))
+    np.savez(indices, src_indices=[4, 3])
+    changed = read()
+    torch.testing.assert_close(changed, torch.tensor([6.0, 8.0]))
+    torch.testing.assert_close(read(), changed)
+    paths.preload_cache_root = tmp_path / "fresh"
+    torch.testing.assert_close(read(), changed)
