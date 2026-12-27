@@ -95,6 +95,11 @@ uv run python scripts/assets/compute_statistics.py modality=seviri +paths.store_
 Use `+` to add a store to `store_roots` and leave it off to override an existing entry.
 If you change the common `product_root`, set a separate `preload_cache_root` to avoid reusing
 a cache generated from the old stores. A store-specific root is included in the cache key.
+Use a fresh cache directory also when replacing data in place. A cache hit does not
+check the contents of the product files.
+
+For inference and sensitivity, `+paths.experiment_root=/path/to/experiments` selects
+the parent of `<run>/<version>/` for both `config.yml` and `checkpoints/`.
 
 ### 2.1 Selections and splits
 
@@ -575,7 +580,7 @@ with forecasts started at 00 UTC only (`splits.test.init_hours: [0]`) and 12 loa
 | `sensitivity.variables` | `null` | inputs to perturb, as `["<modality>.<variable>", ...]`. `null` = every input that is read from a store and varies in time. |
 | `sensitivity.seed` | `0` | random seed of the shuffle |
 | `sensitivity.score` | `true` | score the perturbed forecasts against the run's own forecast after writing them |
-| `sensitivity.score_only` | `false` | score existing perturbed forecasts in the configured blocks without loading the model or writing forecasts |
+| `sensitivity.score_only` | `false` | rescore all saved forecasts in the selected blocks without running inference. If variables are listed, each must be present in every block. |
 
 ### 6.2 `drought`
 
