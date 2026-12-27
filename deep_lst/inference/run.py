@@ -62,7 +62,7 @@ def run_inference(cfg: DictConfig, output_path: Path | None = None) -> Path:
             raise ValueError(f"variant {variant}: no overrides and the trained init fill, this is the plain forecast")
 
     lit_module, device = load_model(
-        config, td_keys, experiment=cfg.experiment, version=cfg.version, prefer_best=cfg.best
+        config, td_keys, experiment=cfg.experiment, version=cfg.version, prefer_best=cfg.best, paths=paths
     )
 
     modality_ids = config["modality_ids"]

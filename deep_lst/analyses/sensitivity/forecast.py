@@ -43,7 +43,7 @@ class PerturbedInference:
         self.test_view = split_views(config)["test"]
         self.td_keys = get_keys_from_config(self.test_view)
         self.model, self.device = load_model(
-            config, self.td_keys, experiment=cfg.experiment, version=cfg.version, prefer_best=cfg.best
+            config, self.td_keys, experiment=cfg.experiment, version=cfg.version, prefer_best=cfg.best, paths=paths
         )
         self.shared = MultimodalDataset.preload_shared(config["modality_ids"], paths=paths, **self.test_view)
         self.dataset = MultimodalDataset.from_modalities(
