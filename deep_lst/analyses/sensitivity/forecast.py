@@ -10,6 +10,7 @@ from deep_lst.dataset.collator import Collator
 from deep_lst.dataset.dataset import MultimodalDataset
 from deep_lst.inference import Forecast
 from deep_lst.utils.config import get_keys_from_config, get_packing_keys, load_model, split_views
+from deep_lst.utils.io import writing_forecast
 
 from .perturb import STATIC_LEAVES, locate, perturbed
 
@@ -76,8 +77,9 @@ class PerturbedInference:
             prediction_mode=self.config["objective"]["kind"],
             apply_lw_mask=self.cfg.land_water_mask,
         )
-        forecast.predict_and_save(path, self.dataset.time_idx)
-        Forecast.rechunk_store(path)
+        with writing_forecast(path):
+            forecast.predict_and_save(path, self.dataset.time_idx)
+            Forecast.rechunk_store(path)
 
     def run(self, out_dir, variables, method, block, seed):
         """One store per (modality, variable); existing stores are kept."""

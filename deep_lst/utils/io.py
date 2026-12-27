@@ -1,4 +1,5 @@
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -6,6 +7,32 @@ from pathlib import Path
 from omegaconf import OmegaConf
 
 CONF_DIR = Path(__file__).resolve().parents[2] / "conf"
+
+
+def check_forecast(path: Path, *, allow_missing=False) -> bool:
+    """Only reuse a completed store. A failed rechunk can leave even the directory missing."""
+    if path.with_name(path.name + ".incomplete").exists():
+        raise RuntimeError(f"{path} is being written or was interrupted. Check the writer before retrying.")
+    if not path.exists():
+        if allow_missing:
+            return False
+        raise FileNotFoundError(f"Missing forecast: {path}")
+    if not (path / "_SUCCESS").is_file() or not (path / "zarr.json").is_file():
+        raise RuntimeError(f"Cannot confirm completion of {path}. Check the original run before reusing it.")
+    return True
+
+
+@contextmanager
+def writing_forecast(path: Path):
+    """Keep the unfinished marker outside the store while rechunking replaces the directory."""
+    check_forecast(path, allow_missing=True)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    pending = path.with_name(path.name + ".incomplete")
+    pending.touch(exist_ok=False)
+    (path / "_SUCCESS").unlink(missing_ok=True)
+    yield
+    (path / "_SUCCESS").touch()
+    pending.unlink()
 
 
 @cache
