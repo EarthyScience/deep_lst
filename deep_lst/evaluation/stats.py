@@ -80,6 +80,8 @@ def select_example_pixel(pixel_daily, day, quantile=0.9, window="all", baseline=
     (the maximum is where the artefacts live). Returns (pixel index, its skill)."""
     skill = pixel_daily["rmse_ss"].sel(window=window, baseline=baseline, day=day).values
     members = np.where(np.isfinite(skill))[0]
+    if members.size == 0:
+        raise ValueError(f"no finite skill for an example pixel on day {day} ({window}, {baseline})")
     ranked = members[np.argsort(skill[members])]
     position = int(quantile * (len(ranked) - 1))
     pixel = int(ranked[position])

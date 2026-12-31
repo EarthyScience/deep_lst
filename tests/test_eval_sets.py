@@ -11,6 +11,7 @@ Covered:
 """
 
 import importlib.util
+from types import SimpleNamespace
 
 import matplotlib
 import numpy as np
@@ -20,9 +21,11 @@ import xarray as xr
 from hydra import compose, initialize_config_dir
 
 from deep_lst import launch
+from deep_lst.baselines.persistence import PersistenceExtractor
 from deep_lst.evaluation import common
-from deep_lst.evaluation.cubes import baseline_cube
+from deep_lst.evaluation.cubes import baseline_cube, series_at_pixel
 from deep_lst.evaluation.plots import _draw_error, _draw_skill, baseline_kinds
+from deep_lst.evaluation.stats import per_init_counts
 from deep_lst.utils.io import CONF_DIR, ExperimentPaths
 
 matplotlib.use("Agg")
@@ -123,6 +126,43 @@ def test_baseline_of_another_year_is_refused(tmp_path):
     write_baseline(tmp_path / "baseline.nc", "2024-07-01")
     with pytest.raises(ValueError, match="another year"):
         baseline_cube(tmp_path / "baseline.nc", forecast_cube("2023-07-01"))
+
+
+def test_persistence_uses_the_previous_day_at_each_valid_hour():
+    extractor = PersistenceExtractor("LST", 2024, force_sparse=True)
+    extractor.spatial_idx = np.array([0])
+    extractor.pixel_lonlat = np.array([[8.5, 4.5]])
+    extractor._resolve_spatial_layout()
+    extractor.timestamps = pd.date_range("2023-12-31", periods=96, freq="h")
+    extractor.var = np.arange(96, dtype=np.float32)[None, :]
+    extractor.var[0, 24] = np.nan  # Cloudy at init, so lead 24 falls back to the day before init.
+    extractor._compute()
+
+    valid = np.datetime64("2024-01-01T00") + np.array([24, 25, 48], dtype="timedelta64[h]")
+    np.testing.assert_array_equal(series_at_pixel(extractor.result, valid, 0), [0, 25, 48])
+
+
+def test_baseline_scores_only_use_pixels_with_forecast_observation_and_baseline(tmp_path):
+    paths = ExperimentPaths(assets_root=tmp_path)
+    path = paths.modality_baseline_path("era5_land", "tiny")
+    path.parent.mkdir(parents=True)
+    args = SimpleNamespace(paths=paths, spatial="tiny", windows=["all"], baselines=["era5land"])
+    model = forecast_cube("2024-07-01")
+    model["lead"].attrs["units"] = "hours"
+    model.LST.values[0, 0, 1] = np.nan
+    times = pd.date_range("2024-07-01", periods=16, freq="h")
+    obs = xr.Dataset({"LST": (("time", "pixel"), np.zeros((16, 2)))}, coords={"time": times})
+    baseline = obs.rename(time="valid_time").copy(deep=True)
+    obs.LST.values[15] = np.nan  # No observations for the final lead of the last init.
+    baseline.LST.values[1] = [2, 10]
+    baseline.LST.values[13] = [np.nan, 3]
+    baseline.to_netcdf(path)
+
+    _, baselines = common.build_ensembles(args, model, obs)
+    mse = baselines.verify(dim=["pixel"], **common.VERIFY_KWARGS).LST.squeeze()
+    counts = per_init_counts(model, obs, args.windows).squeeze()
+    np.testing.assert_array_equal(counts.transpose("init", "lead"), [[1, 2, 2], [2, 2, 0]])
+    np.testing.assert_allclose(mse.transpose("init", "lead"), [[4, 0, 0], [9, 0, np.nan]])
 
 
 def scores_with(kinds):

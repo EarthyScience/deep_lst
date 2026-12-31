@@ -15,3 +15,4 @@ sensitivity:
   variables: null
   seed: 0
   score: true
+  score_only: false  # rescore existing products without running the forecasts

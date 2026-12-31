@@ -13,6 +13,7 @@ from deep_lst.inference.forecast import Forecast
 from deep_lst.inference.run_config import load_run_config
 from deep_lst.utils import ExperimentPaths
 from deep_lst.utils.config import get_keys_from_config, get_packing_keys, load_model, split_views
+from deep_lst.utils.io import writing_forecast
 
 
 def run_inference(cfg: DictConfig, output_path: Path | None = None) -> Path:
@@ -61,7 +62,7 @@ def run_inference(cfg: DictConfig, output_path: Path | None = None) -> Path:
             raise ValueError(f"variant {variant}: no overrides and the trained init fill, this is the plain forecast")
 
     lit_module, device = load_model(
-        config, td_keys, experiment=cfg.experiment, version=cfg.version, prefer_best=cfg.best
+        config, td_keys, experiment=cfg.experiment, version=cfg.version, prefer_best=cfg.best, paths=paths
     )
 
     modality_ids = config["modality_ids"]
@@ -117,10 +118,12 @@ def run_inference(cfg: DictConfig, output_path: Path | None = None) -> Path:
         nowcast=nowcast,
     )
 
+    save_variant = output_path is None and variant is not None
     if output_path is None:
         output_path = paths.forecast_path(cfg.experiment, cfg.version, cfg.eval_name, variant)
-        if variant is not None:  # what this variant ran with, next to its store
+    with writing_forecast(output_path):
+        if save_variant:
             OmegaConf.save(cfg, output_path.parent / "config.yml", resolve=True)
-    forecast.predict_and_save(output_path, dataset.time_idx)
-    Forecast.rechunk_store(output_path)
+        forecast.predict_and_save(output_path, dataset.time_idx)
+        Forecast.rechunk_store(output_path)
     return output_path

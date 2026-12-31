@@ -101,7 +101,7 @@ from omegaconf import OmegaConf
 from deep_lst.dataset.overrides import STATE_MODES, state_override_keys
 from deep_lst.evaluation.masks import MASKS, WINDOW_SETS
 from deep_lst.utils.config import RUN_NAME_GROUPS, experiment_name, migrate_config, validate_config
-from deep_lst.utils.io import CONF_DIR, ExperimentPaths, arm_name, split_arm
+from deep_lst.utils.io import CONF_DIR, ExperimentPaths, arm_name, check_forecast, split_arm
 
 REPO_ROOT = CONF_DIR.parent
 JOB_SCRIPT = "scripts/job.sh"
@@ -493,7 +493,7 @@ def plan_forecast(run, eval_name, variant, campaign, stages, overwrite, paths, t
             return jobs, skipped
         variant_settings = variant_arguments(variant, settings)
     results_dir = paths.results_dir(run.name, VERSION, eval_name, variant)
-    has_forecast = (results_dir / "forecast.zarr").exists()
+    has_forecast = check_forecast(results_dir / "forecast.zarr", allow_missing=True)
 
     infer_job = None
     if "infer" in stages:

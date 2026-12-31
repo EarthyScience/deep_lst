@@ -52,13 +52,20 @@ def new_run_campaign():
     return {"stages": list(ALL_STAGES), "runs": [EXAMPLE], "evals": [HOLDOUT, "train_mtg_new"]}
 
 
+def finished_forecast(results_dir):
+    store = results_dir / "forecast.zarr"
+    store.mkdir(parents=True)
+    (store / "zarr.json").touch()
+    (store / "_SUCCESS").touch()
+
+
 def existing_run(paths, name, fixture="config_v1_default.yml"):
     """A trained run without an experiment file: its folder with a saved config."""
     version_dir = paths.experiment_dir(name) / launch.VERSION
     version_dir.mkdir(parents=True)
     saved_config = (FIXTURE_DIR / fixture).read_text()
     (version_dir / "config.yml").write_text(saved_config)
-    (paths.results_dir(name, launch.VERSION, HOLDOUT) / "forecast.zarr").mkdir(parents=True)
+    finished_forecast(paths.results_dir(name, launch.VERSION, HOLDOUT))
 
 
 # ── the tracked files ─────────────────────────────────────────────────────────
@@ -203,7 +210,7 @@ def test_sbatch_line_carries_profile_memory_and_dependency(paths):
 
 def test_finished_stages_are_skipped(paths):
     results_dir = paths.results_dir(EXAMPLE, launch.VERSION, HOLDOUT)
-    (results_dir / "forecast.zarr").mkdir(parents=True)
+    finished_forecast(results_dir)
     (results_dir / "tables").mkdir()
     (results_dir / "tables" / "scores.csv").touch()
 
@@ -407,11 +414,32 @@ def test_what_the_launcher_passes_is_what_the_inference_composes():
         launch.hydra_value([{"modality": "era5 land"}])
 
 
+@pytest.mark.parametrize("variant", [None, "soil_persist"])
+def test_unconfirmed_forecasts_stop_planning_before_submission(paths, variant):
+    existing_run(paths, "old_run")
+    campaign = variant_campaign({"soil_persist": {"overrides": SOIL_OVERRIDES}})
+    folder = paths.results_dir("old_run", launch.VERSION, HOLDOUT, variant)
+    store = folder / "forecast.zarr"
+    if variant:
+        finished_forecast(folder)
+    (store / "_SUCCESS").unlink()
+    with pytest.raises(RuntimeError, match="Cannot confirm completion"):
+        launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)
+    assert not (store / "_SUCCESS").exists()
+
+    (store / "_SUCCESS").touch()
+    (folder / "forecast.zarr.incomplete").touch()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        launch.plan_campaign(campaign, ("evaluate",), True, paths)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        launch.plan_campaign(campaign, ("infer", "evaluate"), True, paths)
+
+
 def test_finished_variant_is_skipped_in_its_own_folder(paths):
     existing_run(paths, "old_run")
     variant_dir = paths.results_dir("old_run", launch.VERSION, HOLDOUT, "soil_persist")
     assert variant_dir == paths.analysis_dir("old_run", launch.VERSION, "soil_persist", HOLDOUT)
-    (variant_dir / "forecast.zarr").mkdir(parents=True)
+    finished_forecast(variant_dir)
     campaign = variant_campaign({"soil_persist": {"overrides": SOIL_OVERRIDES}})
 
     jobs, skipped = launch.plan_campaign(campaign, ("infer", "evaluate"), False, paths)

@@ -6,7 +6,7 @@ import numpy as np
 import xarray as xr
 import yaml
 
-from deep_lst.utils.io import ExperimentPaths, arm_name, eval_set_config, split_arm
+from deep_lst.utils.io import ExperimentPaths, arm_name, check_forecast, eval_set_config, split_arm
 
 from .cubes import (
     anomaly_ensemble,
@@ -175,6 +175,7 @@ def mask_to_arm(args, initilised):
         return initilised
     run, variant = split_arm(args.mask)
     store = args.paths.results_dir(run, args.version, args.eval_name, variant) / "forecast.zarr"
+    check_forecast(store)
     reference = prepare_initialised(xr.open_dataset(store))["LST"]
     for coord in ("init", "lead", "pixel"):
         if not np.array_equal(reference[coord].values, initilised[coord].values):
@@ -214,7 +215,9 @@ def setup_verif(extra_windows=()):
 def forecast_path(args):
     """The forecast store that is verified: the run's on the eval set, or that of a variant."""
     variant = getattr(args, "variant", None)
-    return args.paths.forecast_path(args.experiment, args.version, args.eval_name, variant)
+    store = args.paths.results_dir(args.experiment, args.version, args.eval_name, variant) / "forecast.zarr"
+    check_forecast(store)
+    return store
 
 
 def verification_dir(args, kind):

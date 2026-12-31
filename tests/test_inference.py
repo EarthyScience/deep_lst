@@ -1,6 +1,6 @@
 """Tests for deep_lst/inference/forecast.py
 
-Hermetic — no zarr stores, no real data, no GPU required.
+Hermetic — temporary stores only, no real data or GPU required.
 
 Covered:
   _write_init_times
@@ -38,6 +38,7 @@ import xarray as xr
 from tensordict import TensorDict
 
 from deep_lst.inference import Forecast
+from deep_lst.utils.io import check_forecast, writing_forecast
 
 # ── shared constants ──────────────────────────────────────────────────────────
 
@@ -560,6 +561,71 @@ def test_write_init_times_filled_flag_sparse():
 
 
 # ── rechunk_store ─────────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def write_forecast(monkeypatch):
+    monkeypatch.setattr("deep_lst.inference.forecast.StatsZarrNormalizer", lambda path: None)
+    forecast = Forecast(
+        model=None,
+        device=None,
+        loader=None,
+        td_keys={},
+        config={"seviri": {}},
+        spatial_indices=np.array([1, 2]),
+        pixel_lonlat=np.array([[3, 2], [4, 2]]),
+        non_land=np.array([False, True]),
+    )
+    batch = ({"LST": np.ones((2, 3))}, {"LST": np.ones((2, 3))}, {})
+
+    def write(path, batches):
+        forecast._predict_rollout = lambda *args, **kwargs: iter([batch] * batches)
+        with writing_forecast(path):
+            forecast.predict_and_save(path, np.array([1, 2]))
+            assert not (path / "_SUCCESS").exists()
+            forecast.rechunk_store(path)
+
+    return write
+
+
+def test_interrupted_forecast_and_retry(tmp_path, write_forecast):
+    path = tmp_path / "forecast.zarr"
+    clean = tmp_path / "clean.zarr"
+    write_forecast(clean, 2)
+    write_forecast(path, 2)
+    with pytest.raises(RuntimeError, match="init_time 1/2"):
+        write_forecast(path, 1)
+    with xr.open_zarr(path) as partial:
+        assert partial.LST_pred.shape == (2, 3, 2)
+    assert not (path / "_SUCCESS").exists()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        check_forecast(path)
+
+    # Keep the failed attempt for inspection, then retry in a fresh destination.
+    path.rename(tmp_path / "failed")
+    (tmp_path / "forecast.zarr.incomplete").rename(tmp_path / "failed.incomplete")
+    write_forecast(path, 2)
+    assert check_forecast(path)
+    with xr.open_zarr(path) as actual, xr.open_zarr(clean) as expected:
+        xr.testing.assert_identical(actual, expected)
+        assert actual.LST_pred.isel(pixel=1).isnull().all()
+
+
+def test_failed_rechunk_cannot_leave_a_reusable_forecast(tmp_path, monkeypatch, write_forecast):
+    path = tmp_path / "forecast.zarr"
+
+    def fail_rename(source, target):
+        assert target == path and not path.exists()
+        with pytest.raises(RuntimeError, match="being written"), writing_forecast(path):
+            pytest.fail("second writer started")
+        raise OSError("rename failed")
+
+    monkeypatch.setattr(type(path), "rename", fail_rename)
+    with pytest.raises(OSError, match="rename failed"):
+        write_forecast(path, 2)
+    assert (tmp_path / "forecast.zarr.rechunk.tmp").is_dir()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        check_forecast(path, allow_missing=True)
 
 
 def test_rechunk_store_sizes_chunks_by_the_heaviest_variable(tmp_path):

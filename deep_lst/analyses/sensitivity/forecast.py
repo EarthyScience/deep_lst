@@ -10,6 +10,7 @@ from deep_lst.dataset.collator import Collator
 from deep_lst.dataset.dataset import MultimodalDataset
 from deep_lst.inference import Forecast
 from deep_lst.utils.config import get_keys_from_config, get_packing_keys, load_model, split_views
+from deep_lst.utils.io import check_forecast, writing_forecast
 
 from .perturb import STATIC_LEAVES, locate, perturbed
 
@@ -42,7 +43,7 @@ class PerturbedInference:
         self.test_view = split_views(config)["test"]
         self.td_keys = get_keys_from_config(self.test_view)
         self.model, self.device = load_model(
-            config, self.td_keys, experiment=cfg.experiment, version=cfg.version, prefer_best=cfg.best
+            config, self.td_keys, experiment=cfg.experiment, version=cfg.version, prefer_best=cfg.best, paths=paths
         )
         self.shared = MultimodalDataset.preload_shared(config["modality_ids"], paths=paths, **self.test_view)
         self.dataset = MultimodalDataset.from_modalities(
@@ -76,15 +77,16 @@ class PerturbedInference:
             prediction_mode=self.config["objective"]["kind"],
             apply_lw_mask=self.cfg.land_water_mask,
         )
-        forecast.predict_and_save(path, self.dataset.time_idx)
-        Forecast.rechunk_store(path)
+        with writing_forecast(path):
+            forecast.predict_and_save(path, self.dataset.time_idx)
+            Forecast.rechunk_store(path)
 
     def run(self, out_dir, variables, method, block, seed):
         """One store per (modality, variable); existing stores are kept."""
         out_dir.mkdir(parents=True, exist_ok=True)
         for modality, variable in variables:
             path = out_dir / f"{modality}.{variable}.zarr"
-            if path.exists():
+            if check_forecast(path, allow_missing=True):
                 print(f"skip {path.name}: exists")
                 continue
             print(f"perturbing {modality}.{variable} ({method}, block={block}, seed={seed})")

@@ -432,8 +432,9 @@ def load_model(
     experiment: str,
     version: str,
     prefer_best: bool = False,
+    paths: ExperimentPaths | None = None,
 ):
-    paths = ExperimentPaths()
+    paths = paths or ExperimentPaths()
     model = build_model(config, split_views(config)["train"], config["window"]["lookback"], paths)
 
     ckpt_path = (

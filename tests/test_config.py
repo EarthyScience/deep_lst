@@ -23,6 +23,7 @@ Covered:
 """
 
 from pathlib import Path
+from unittest.mock import Mock
 
 import pytest
 import torch
@@ -30,6 +31,7 @@ import zarr
 from hydra import compose, initialize_config_dir
 from omegaconf import OmegaConf
 
+from deep_lst.analyses.sensitivity.forecast import PerturbedInference
 from deep_lst.inference import run as run_module
 from deep_lst.inference.run_config import load_run_config
 from deep_lst.lit_module import LitModelModule
@@ -218,6 +220,33 @@ def test_load_run_config_refuses_a_horizon_below_the_trained_one(legacy_run):
 
 def infer_config(overrides):
     return _compose(["eval=gobabeb", "experiment=legacy_run", *overrides], config_name="infer")
+
+
+@pytest.mark.parametrize("sensitivity", [False, True])
+def test_checkpoint_uses_the_same_root_as_the_saved_config(legacy_run, monkeypatch, tmp_path, sensitivity):
+    monkeypatch.chdir(tmp_path)
+    cfg = infer_config(["+paths.experiment_root=."])
+    other = ExperimentPaths().checkpoint_dir(cfg.experiment, cfg.version)
+    other.mkdir(parents=True)
+    (other / "best.ckpt").touch()
+    selected = legacy_run.checkpoint_dir(cfg.experiment, cfg.version)
+    selected.mkdir()
+
+    def run():
+        if sensitivity:
+            PerturbedInference(cfg, load_run_config(cfg, legacy_run), paths=legacy_run)
+        else:
+            run_module.run_inference(cfg)
+
+    load = Mock(side_effect=RuntimeError("stop at checkpoint"))
+    monkeypatch.setattr(LitModelModule, "load_from_checkpoint", load)
+    with pytest.raises(FileNotFoundError, match="No checkpoints found"):
+        run()
+    for name in ("last.ckpt", "best.ckpt"):
+        (selected / name).touch()
+        with pytest.raises(RuntimeError, match="stop at checkpoint"):
+            run()
+        assert load.call_args.args[0].resolve() == selected / name
 
 
 def test_inference_with_other_inputs_needs_a_variant_name(legacy_run, monkeypatch):

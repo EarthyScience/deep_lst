@@ -26,7 +26,8 @@ def series_at_pixel(dataset, valid_times, pixel):
     Same indexing as baseline_cube, taken at a single pixel so the full-store cube is
     never built for a two-site figure."""
     times = dataset["valid_time"].values if "valid_time" in dataset.coords else dataset["time"].values
-    values = payload(dataset).values[:, pixel]
+    series = payload(dataset)
+    values = series.isel({series.dims[1]: pixel}).values
     return hourly_gather(times, values, valid_times)
 
 
@@ -76,7 +77,7 @@ def baseline_cube(path, initilised):
         raise ValueError(
             f"{path} spans {times[0]} to {times[-1]}, no valid time of the forecast: a baseline of another year?"
         )
-    series_values = payload(series).values.astype(np.float32)  # LST for clim/persistence, skt for era5land
+    series_values = payload(series).values.astype(np.float32, copy=False)  # LST for clim/persistence, skt for era5land
     return hourly_gather(times, series_values, valid)
 
 

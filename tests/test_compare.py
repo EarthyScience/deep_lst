@@ -24,7 +24,7 @@ import pytest
 import xarray as xr
 
 from deep_lst.evaluation import compare
-from deep_lst.evaluation.common import mask_to_arm
+from deep_lst.evaluation.common import forecast_path, mask_to_arm
 from deep_lst.evaluation.derive import MOMENT_NAMES, anomaly_scores, day_labels, pooled_mean
 from deep_lst.evaluation.scorecard import (
     ACC_LIMIT,
@@ -261,7 +261,30 @@ def forecast_store(path, values):
         coords={"init_time": inits, "lead_time": pd.to_timedelta(np.arange(values.shape[1]), "h")},
     )
     store.to_zarr(path)
+    (path / "_SUCCESS").touch()
     return store
+
+
+def test_verification_rechecks_both_stores_at_read_time(tmp_path):
+    paths = ExperimentPaths(experiment_root=tmp_path)
+    args = argparse.Namespace(
+        paths=paths, experiment="arm", variant="test", version="version_0", eval_name=EVAL, mask=REFERENCE
+    )
+    with pytest.raises(FileNotFoundError, match="Missing forecast"):
+        forecast_path(args)
+    assert not paths.experiment_dir("arm").exists()
+    store = paths.forecast_path("arm", args.version, EVAL, "test")
+    forecast_store(store, np.ones((3, 4, 2)))
+    assert forecast_path(args) == store
+    (store / "_SUCCESS").unlink()
+    with pytest.raises(RuntimeError, match="Cannot confirm completion"):
+        forecast_path(args)
+
+    reference = paths.forecast_path(REFERENCE, args.version, EVAL)
+    forecast_store(reference, np.ones((3, 4, 2)))
+    (reference.parent / "forecast.zarr.incomplete").touch()
+    with pytest.raises(RuntimeError, match="interrupted"):
+        mask_to_arm(args, None)
 
 
 def test_an_arm_keeps_its_forecast_where_the_reference_has_one(tmp_path):

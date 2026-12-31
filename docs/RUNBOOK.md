@@ -310,6 +310,8 @@ for the inference, the evaluation for the verification. A stage whose output exi
 skipped, so an experiment can be launched again to fill gaps, for example after adding an
 evaluation set. `--stages <stage> ...` restricts a launch to some of the stages; `--overwrite`
 repeats inference, evaluation and analyses whose output exists (a training is never repeated).
+An unfinished or unconfirmed forecast stops an inference or evaluation plan before
+submission, even with `--overwrite`. See section 5.5 for recovery.
 
 Optional keys of the launch block:
 
@@ -460,6 +462,23 @@ cache is keyed on the evaluation set. Warm it with one job per set to avoid buil
 more than once. Use a validation-period evaluation set for model selection and keep the test-year
 sets for final numbers.
 
+#### Checking a saved forecast
+
+The writer creates `forecast.zarr.incomplete` beside the store before writing. It adds
+`_SUCCESS` inside the store after rechunking, then removes the incomplete marker.
+The same rule applies to variants and to each `<modality>.<variable>.zarr` in sensitivity.
+An interrupted store can still open with the expected dimensions. Missing values can also
+be valid masked pixels.
+
+- If the incomplete marker exists, check whether the job is still running. Wait for an
+  active writer. After a confirmed failure, keep the store, its marker, any
+  `.rechunk.tmp` directory and dependent results together outside the active output
+  folder. Retry in a clean destination. Check the planned jobs with `--dry-run` first.
+- An older store without a completion record needs review. Keep it intact and confirm
+  its origin with the run owner. Do not add a marker by hand.
+- A completion record covers the write only. Check the checkpoint, settings and input
+  data before reuse. Avoid overwriting a store while another job is reading it.
+
 ### 5.6 Verification
 
 Three verification jobs per run, then one evaluation job depending on them:
@@ -597,6 +616,18 @@ step whose output exists is skipped. `conf/campaign/drought_zambia.yaml` is an e
 The step `figures` reads the products only and can be repeated on the login node. Scores for
 the months of a study come from the evaluation, not from the analysis: set
 `evaluate: {months: [...]}` next to the analysis.
+
+To refresh sensitivity scores from the existing reference and perturbed forecast stores, run
+the forecast step with `sensitivity.score_only=true`. It scores every existing perturbed
+store in each configured block, even with `sensitivity.score=false`. The variables list
+selects inputs for generation. When rescoring, it tells the command which inputs must
+be present. Other completed stores in the block are still scored. With `variables=null`,
+the command cannot detect an input that was never written. Check the reference forecast
+and keep different seeds or selections in separate runs.
+
+```
+python deep_lst/analyse.py analyses=sensitivity experiment=<run> step=forecast sensitivity.score_only=true
+```
 
 Figures and tables over several runs, for example seeds, are not launched; for the sensitivity:
 
